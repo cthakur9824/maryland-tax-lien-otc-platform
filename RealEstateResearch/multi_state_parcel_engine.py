@@ -16,6 +16,18 @@ from illinois_parcel_engine import (
     format_illinois_county_card_html,
     format_illinois_overview_html,
 )
+from arkansas_parcel_engine import (
+    AR_COUNTIES_75,
+    AR_COUNTY_ALIASES,
+    AR_CITY_ALIASES,
+    AR_COLLIDING_COUNTY_KEYS,
+    normalize_ar_county,
+    is_arkansas_apn_pattern,
+    search_arkansas_parcel,
+    format_arkansas_dossier_html,
+    format_arkansas_county_card_html,
+    format_arkansas_overview_html,
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 RAW_DIR = os.path.join(BASE_DIR, "raw")
@@ -65,6 +77,8 @@ STATE_NAMES_MAP = {
     "in": "IN",
     "illinois": "IL",
     "il": "IL",
+    "arkansas": "AR",
+    "ar": "AR",
     "maryland": "MD",
     "md": "MD",
 }
@@ -626,11 +640,44 @@ def parse_query_intent(raw_query):
     has_md_marker = bool(re.search(r'\b(MD|Maryland)\b', q, re.I))
     has_co_marker = bool(re.search(r'\b(CO|Colorado)\b|\b[RNMP]\d{4,12}\b', q, re.I))
     has_il_marker = bool(re.search(r'\b(IL|Illinois)\b', q, re.I)) or is_illinois_pin_pattern(q)
+    has_ar_marker = bool(re.search(r'\b(AR|Arkansas)\b', q, re.I)) or is_arkansas_apn_pattern(q)
+
+    # 0. Check Arkansas (75 counties + distinctive AR cities + AR 3-segment APNs)
+    if not has_md_marker and not has_il_marker:
+        ar_lookup_aliases = {}
+        for k, v in AR_CITY_ALIASES.items():
+            ar_lookup_aliases[k] = v
+        for k, v in AR_COUNTY_ALIASES.items():
+            ar_lookup_aliases[k] = v
+        for alias in sorted(ar_lookup_aliases.keys(), key=len, reverse=True):
+            ck_ar = ar_lookup_aliases[alias]
+            pat = rf'\b{re.escape(alias)}(?:\s+county)?\b'
+            if not re.search(pat, q, re.I):
+                continue
+            is_city_alias = alias in AR_CITY_ALIASES
+            explicit_ar_county_word = bool(re.search(rf'\b{re.escape(alias)}\s+county\b', q, re.I))
+            # Colliding counties (e.g. Fulton, Madison, Jackson, White, Boone, Montgomery, Carroll) REQUIRE AR marker/APN!
+            if ck_ar in AR_COLLIDING_COUNTY_KEYS and not is_city_alias and not has_ar_marker:
+                continue
+            # Non-colliding general words (e.g. "sharp", "cross", "grant", "stone", "clay", "lee", "drew", "little river", "hot spring", "independence", "prairie", "nevada") require AR marker, "County", or an AR APN unless unmistakable city/priority
+            safe_unmistakable = {"vanburen", "van buren", "phillips", "jefferson", "mississippi", "cleburne", "izard", "craighead", "faulkner", "baxter", "crittenden", "ouachita", "chicott", "poinsett", "sebastian", "garland", "benton"}
+            if not (has_ar_marker or is_city_alias or explicit_ar_county_word or alias in safe_unmistakable):
+                continue
+            # Even for Jefferson/Mississippi/Benton/Phillips, avoid hijacking MD/CO street names like "Jefferson St" unless AR marker/APN/County word
+            if alias in {"jefferson", "benton", "phillips", "garland", "baxter"} and not (has_ar_marker or explicit_ar_county_word or is_arkansas_apn_pattern(q)):
+                if re.search(rf'\b{re.escape(alias)}\s+(st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|ct|way|pl)\b', q, re.I):
+                    continue
+            county_hint = ck_ar
+            state_hint = "AR"
+            rem = re.sub(pat, ' ', q, count=1, flags=re.I).strip(" ,;-")
+            rem = re.sub(r'^(?:AR|Arkansas)\b|\b(?:AR|Arkansas)$', '', rem, flags=re.I).strip(" ,;-")
+            q = rem or raw_query.strip()
+            break
 
     # 1. Check Illinois 31 counties first (safely avoiding false matches on MD street names like "White Oak Dr" or "Madison Ave")
     # Common street/word county names require IL/Illinois marker, "County", or an IL PIN pattern/8+ digits
     ambiguous_street_counties = {"white", "will", "lake", "madison", "jackson", "adams", "henry", "boone", "knox", "macon"}
-    if not has_md_marker:
+    if not county_hint and not has_md_marker and state_hint != "AR":
         for alias in sorted(IL_COUNTY_ALIASES.keys(), key=len, reverse=True):
             ck_il = IL_COUNTY_ALIASES[alias]
             pat = rf'\b{re.escape(alias)}(?:\s+county)?\b'
@@ -671,26 +718,32 @@ def parse_query_intent(raw_query):
                     state_hint = "CO"
                 break
 
-    # 3. Standalone Illinois PIN or explicit IL marker without county name
-    if not state_hint and (is_illinois_pin_pattern(q) or has_il_marker):
+    # 3. Standalone Arkansas APN / AR marker or Illinois PIN / IL marker without county name
+    if not state_hint and (is_arkansas_apn_pattern(q) or has_ar_marker):
+        state_hint = "AR"
+        q = re.sub(r'^(?:AR|Arkansas)\b|\b(?:AR|Arkansas)$', '', q, flags=re.I).strip(" ,;-")
+    elif not state_hint and (is_illinois_pin_pattern(q) or has_il_marker):
         state_hint = "IL"
         q = re.sub(r'^(?:IL|Illinois)\b|\b(?:IL|Illinois)$', '', q, flags=re.I).strip(" ,;-")
 
     # Strip trailing/leading state code if county was matched
     if county_hint:
-        q = re.sub(r'^(?:CO|IN|IL|MD|Colorado|Indiana|Illinois|Maryland)\b|\b(?:CO|IN|IL|MD|Colorado|Indiana|Illinois|Maryland)$', '', q, flags=re.I).strip(" ,;-")
+        q = re.sub(r'^(?:CO|IN|IL|AR|MD|Colorado|Indiana|Illinois|Arkansas|Maryland)\b|\b(?:CO|IN|IL|AR|MD|Colorado|Indiana|Illinois|Arkansas|Maryland)$', '', q, flags=re.I).strip(" ,;-")
 
     return county_hint, state_hint, (q or raw_query.strip())
 
 
 def is_non_maryland_parcel_pattern(query_str, county_hint=None, state_hint=None):
     """
-    Returns True if the query is clearly a Colorado, Illinois, or Indiana parcel/account ID or county,
+    Returns True if the query is clearly an Arkansas, Colorado, Illinois, or Indiana parcel/account ID or county,
     preventing false fallback to Maryland SDAT.
     """
     if county_hint or (state_hint and state_hint != "MD"):
         return True
     q = str(query_str or "").strip().upper()
+    # Arkansas 3-segment APNs (e.g. 888-00040-000, 4400-08110-0000, 930-22597-000)
+    if is_arkansas_apn_pattern(q):
+        return True
     # Illinois standardized PINs (10, 11 dotted, 12, 14, 15, 16-digit)
     if is_illinois_pin_pattern(q):
         return True
@@ -714,14 +767,25 @@ def search_parcel_intelligent(raw_query, county_override=None):
     idx = ensure_index_loaded()
     county_hint, state_hint, cleaned_q = parse_query_intent(raw_query)
     if county_override:
+        ar_ov = normalize_ar_county(county_override)
         il_ov = normalize_il_county(county_override)
-        if il_ov and (county_override.lower().strip() != "lake" or not re.match(r'^[RNMP]\d{4,12}$', cleaned_q.strip().upper())):
+        if state_hint == "AR" or (ar_ov and ar_ov in AR_COUNTIES_75 and ar_ov not in AR_COLLIDING_COUNTY_KEYS and not il_ov):
+            county_hint = ar_ov or county_override.lower().strip()
+            state_hint = "AR"
+        elif il_ov and (county_override.lower().strip() != "lake" or not re.match(r'^[RNMP]\d{4,12}$', cleaned_q.strip().upper())):
             county_hint = il_ov
             state_hint = "IL"
         else:
             county_hint = county_override.lower().strip()
             if county_hint in idx["counties_meta"]:
                 state_hint = idx["counties_meta"][county_hint]["state"]
+
+    # Direct Arkansas 75-county live routing (Statewide GIS + FEMA + NWI + Auto Trap Detector)
+    if state_hint == "AR" or (not county_hint and is_arkansas_apn_pattern(cleaned_q)):
+        live_ar = search_arkansas_parcel(cleaned_q, county_override=county_hint)
+        if live_ar:
+            return live_ar
+        return []
 
     # Direct Illinois live routing (31 Priority Counties + Live GIS / Cook Socrata APIs)
     if state_hint == "IL" or (not county_hint and is_illinois_pin_pattern(cleaned_q)):
@@ -819,6 +883,8 @@ def search_parcel_intelligent(raw_query, county_override=None):
 def format_parcel_dossier_html(d):
     """Render a rich, state- and county-specific HTML card for Telegram with internal details and explicit URLs."""
     state = (d.get("state") or "CO").upper()
+    if state == "AR":
+        return format_arkansas_dossier_html(d)
     if state == "IL":
         return format_illinois_dossier_html(d)
     county = (d.get("county") or "Unknown").upper()
@@ -935,9 +1001,12 @@ def format_county_summary_html(county_key):
     idx = ensure_index_loaded()
     ck = str(county_key or "").lower().strip()
     il_ck = normalize_il_county(ck)
+    ar_ck = normalize_ar_county(ck)
     deals = idx["by_county"].get(ck, [])
     if not deals and il_ck and il_ck in IL_COUNTIES_31:
         return format_illinois_county_card_html(il_ck)
+    if not deals and ar_ck and ar_ck in AR_COUNTIES_75:
+        return format_arkansas_county_card_html(ar_ck)
     meta = idx["counties_meta"].get(ck, {"county": ck.title(), "state": "CO"})
     c_name = meta["county"].upper()
     st = meta["state"].upper()
@@ -1020,13 +1089,15 @@ def format_all_counties_overview_html():
                 f"🏛️ <b>{c_title} County, {st}</b> (<code>/{ck}</code>) — <b>{len(deals)} foreclosure parcels</b>"
             )
     lines.extend([
+        "💎 <b>Arkansas 75-County Live GIS &amp; Tax Deed Engine</b> (<code>/ar</code>) — <b>ALL 75 Counties Live API + Auto Trap Detector</b>",
+        "   🟢 Priority Commands: <code>/sharp</code>, <code>/vanburen</code>, <code>/jefferson</code>, <code>/phillips</code>, <code>/mississippi</code>, <code>/benton</code>, <code>/garland</code>, <code>/cleburne</code>, <code>/izard</code>, <code>/craighead</code>, <code>/faulkner</code>, <code>/baxter</code>",
         "🌽 <b>Illinois 31-County Tax Lien Engine</b> (<code>/il</code>) — <b>22 Live API + 9 Portal Counties</b>",
         "   🟢 Live API: Cook, DuPage, Lake, Kane, Will, McHenry, Kendall, Peoria, Tazewell, Rock Island, St. Clair, Madison, McLean, LaSalle, Macon, DeKalb, Grundy, Adams, Boone, Henry, Vermilion, Whiteside",
         "🦀 <b>Maryland Statewide SDAT &amp; County OTC</b> (24 Jurisdictions)",
         "",
         "💡 <b>How Intelligent Search Works:</b>",
-        "• Send any Parcel ID directly (e.g. <code>33-31-402-022-0000</code>, <code>06-15-117-021</code>, <code>R017432</code>, <code>R074851</code>, <code>25-12-19-200-001.012-004</code>).",
-        "• Or specify County + Parcel (e.g. <code>/cook 33-31-402-022-0000</code>, <code>/dupage 06-15-117-021</code>, <code>Conejos R017432</code>).",
+        "• Send any Parcel ID directly — <b>AR APN</b> (<code>930-22597-000</code>, <code>888-00040-000</code>, <code>4400-08110-0000</code>), <b>IL PIN</b> (<code>33-31-402-022-0000</code>), <b>CO</b> (<code>R017432</code>), or <b>IN</b> (<code>25-12-19-200-001.012-004</code>).",
+        "• Or specify County + Parcel (e.g. <code>/ar 930-22597-000</code>, <code>/sharp 888-00040-000</code>, <code>/cook 33-31-402-022-0000</code>, <code>Conejos R017432</code>).",
         "• Drop any new County <code>.xlsx</code> / <code>.csv</code> / <code>.pdf</code> export into chat to auto-index immediately!"
     ])
     return "\n".join(lines)

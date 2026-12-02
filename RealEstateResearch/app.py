@@ -25,6 +25,7 @@ from multi_state_parcel_engine import (
     is_non_maryland_parcel_pattern,
 )
 from illinois_parcel_engine import IL_COUNTIES_31
+from arkansas_parcel_engine import AR_COUNTIES_75
 from otc_manager import (
     import_otc_file,
     sync_all_county_websites,
@@ -750,6 +751,21 @@ class LivePlatformHandler(BaseHTTPRequestHandler):
             self._send_json({"state": "IL", "total_counties": len(out), "live_api_count": sum(1 for x in out if x["api_type"] != "portal"), "counties": out})
             return
 
+        if path == "/api/ar/counties":
+            out = []
+            for ck, meta in sorted(AR_COUNTIES_75.items()):
+                out.append({
+                    "key": ck,
+                    "name": meta["name"],
+                    "region": meta["region"],
+                    "collector_phone": meta.get("collector_phone", ""),
+                    "collector_url": meta.get("collector_url", ""),
+                    "portal_url": meta.get("portal_url", ""),
+                    "risk_profile": meta.get("risk_profile", ""),
+                })
+            self._send_json({"state": "AR", "total_counties": len(out), "live_api_count": len(out), "counties": out})
+            return
+
         if path == "/parcel":
             qs = urllib.parse.parse_qs(parsed.query)
             q = (qs.get("q") or [""])[0].strip()
@@ -1035,14 +1051,22 @@ def render_multistate_parcel_dossier_html(d: dict) -> str:
     sale_date = str(d.get("sale_date") or "N/A")
 
     is_il = (state == "IL")
-    stat_banner = (
-        "<strong>2026 ILLINOIS STATUTORY RULES (35 ILCS 200):</strong> Bid-down penalty starting at "
-        "<strong>9% per 6 months (18%/yr max)</strong> under P.A. 103-0555 <em>(pre-2024 was 18%/6mo = 36%/yr)</em> | "
-        "<strong>$0 Non-Refundable Premium</strong> | Subsequent Taxes: <strong>12%/yr</strong> | "
-        "Redemption: <strong>2.5 yrs</strong> (1-6u Res) / <strong>2 yrs</strong> (Vacant) / <strong>6 mos</strong> (Comm/2+yr Vacant)"
-        if is_il else
-        f"<strong>{esc(state)} STATUTORY PROFILE:</strong> Grade <strong>{esc(grade)}</strong> — {esc(decision)}"
-    )
+    is_ar = (state == "AR")
+    if is_il:
+        stat_banner = (
+            "<strong>2026 ILLINOIS STATUTORY RULES (35 ILCS 200):</strong> Bid-down penalty starting at "
+            "<strong>9% per 6 months (18%/yr max)</strong> under P.A. 103-0555 <em>(pre-2024 was 18%/6mo = 36%/yr)</em> | "
+            "<strong>$0 Non-Refundable Premium</strong> | Subsequent Taxes: <strong>12%/yr</strong> | "
+            "Redemption: <strong>2.5 yrs</strong> (1-6u Res) / <strong>2 yrs</strong> (Vacant) / <strong>6 mos</strong> (Comm/2+yr Vacant)"
+        )
+    elif is_ar:
+        stat_banner = (
+            f"<strong>ARKANSAS COSL TAX DEED PROFILE:</strong> Grade <strong>{esc(grade)}</strong> — {esc(decision)} | "
+            f"<strong>FEMA:</strong> {esc(str(d.get('fema') or 'N/A'))} | <strong>Wetland:</strong> {esc(str(d.get('wetland') or 'None'))} | "
+            "<strong>0-Day Post-Sale Redemption</strong> (effective July 2023) | Watch SID/POA &amp; City Mowing Liens!"
+        )
+    else:
+        stat_banner = f"<strong>{esc(state)} STATUTORY PROFILE:</strong> Grade <strong>{esc(grade)}</strong> — {esc(decision)}"
 
     btns = []
     if d.get("assessor_link"):

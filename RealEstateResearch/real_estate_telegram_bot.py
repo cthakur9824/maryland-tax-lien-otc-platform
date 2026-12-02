@@ -47,6 +47,15 @@ from illinois_parcel_engine import (
     format_illinois_county_card_html,
     format_illinois_overview_html,
 )
+from arkansas_parcel_engine import (
+    AR_COUNTIES_75,
+    AR_STANDALONE_SLASH_COUNTIES,
+    normalize_ar_county,
+    search_arkansas_parcel,
+    format_arkansas_dossier_html,
+    format_arkansas_county_card_html,
+    format_arkansas_overview_html,
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -709,9 +718,9 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                 BOT_TOKEN,
                 DEFAULT_CHAT_ID,
                 "🚀 <b>Multi-State Real Estate &amp; Tax Lien Intelligence Bot Online!</b>\n"
-                "• <b>Active Jurisdictions:</b> 🌽 <b>Illinois 31 Counties</b> (<code>/il</code>, <code>/cook</code>, <code>/dupage</code>, <code>/lake</code>...) | 🏔️ <b>Colorado</b> (<code>/conejos</code>, <code>/gilpin</code>, <code>/gunnison</code>) | 🏛️ <b>Indiana</b> (<code>/fulton</code>) | 🦀 <b>Maryland SDAT &amp; OTC</b>\n"
-                "• <b>Instant Parcel Routing:</b> Send any IL PIN (e.g. <code>33-31-402-022-0000</code>, <code>06-15-117-021</code>), CO ID (<code>R017432</code>), or MD address/APN!\n"
-                "• Send <code>/il</code> for all 31 Illinois counties or <code>/counties</code> for all active databases."
+                "• <b>Active Jurisdictions:</b> 💎 <b>Arkansas 75 Counties</b> (<code>/ar</code>, <code>/sharp</code>, <code>/vanburen</code>, <code>/jefferson</code>, <code>/phillips</code>, <code>/mississippi</code>...) | 🌽 <b>Illinois 31 Counties</b> (<code>/il</code>, <code>/cook</code>, <code>/dupage</code>...) | 🏔️ <b>Colorado</b> (<code>/conejos</code>, <code>/gilpin</code>, <code>/gunnison</code>) | 🏛️ <b>Indiana</b> (<code>/fulton</code>) | 🦀 <b>Maryland SDAT &amp; OTC</b>\n"
+                "• <b>Instant Parcel Routing:</b> Send any AR APN (<code>930-22597-000</code>, <code>888-00040-000</code>, <code>4400-08110-0000</code>), IL PIN (<code>33-31-402-022-0000</code>), CO ID (<code>R017432</code>), or MD address/APN!\n"
+                "• Send <code>/ar</code> for all 75 Arkansas counties, <code>/il</code> for Illinois, or <code>/counties</code> for all active databases."
             )
         except Exception as e:
             print(f"Startup notification notice: {e}")
@@ -813,7 +822,10 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                 if cmd in ["/start", "/help"]:
                     help_txt = (
                         "🏛 *MULTI-STATE REAL ESTATE & TAX LIEN INTELLIGENCE BOT*\n\n"
-                        "Send me any Parcel ID directly — **Illinois PIN** (`33-31-402-022-0000`, `06-15-117-021`, `21-35.0-300-010`), **Colorado** (`R017432`, `R074851`), **Indiana** (`25-12-19-200-001.012-004`), or **Maryland** address/APN!\n\n"
+                        "Send me any Parcel ID directly — **Arkansas APN** (`930-22597-000`, `888-00040-000`, `4400-08110-0000`), **Illinois PIN** (`33-31-402-022-0000`, `06-15-117-021`), **Colorado** (`R017432`, `R074851`), **Indiana** (`25-12-19-200-001.012-004`), or **Maryland** address/APN!\n\n"
+                        "*Arkansas 75-County Live GIS, COSL & Trap Detector Commands:*\n"
+                        "• `/ar` or `/arkansas` - 💎 *View Arkansas 75-County Statewide Live GIS, FEMA/NWI & Auto Trap Detector*\n"
+                        "• `/<county> [APN or Street]` - 💎 *Query AR Counties live (e.g. `/sharp 888-00040-000`, `/vanburen 4400-08110-0000`, `/jefferson 930-22597-000`, `/phillips 703-03891-000`, `/mississippi 305-04011-000`, `/benton`, `/garland`, `/cleburne`, `/izard`)*\n\n"
                         "*Illinois 31-County Live Tax Lien Commands:*\n"
                         "• `/il` or `/illinois` - 🌽 *View All 31 Illinois Priority Counties (22 Live API + 9 Portal)*\n"
                         "• `/<county> [PIN or Street]` - 🌽 *Query ANY of the 31 IL Counties directly (e.g. `/cook 33-31-402-022-0000`, `/dupage 06-15-117-021`, `/peoria 17-26-329-017`, `/tazewell 23-23-22-307-010`, `/stclair 21-35.0-300-010`, `/lake`, `/kane`, `/will`)*\n\n"
@@ -840,6 +852,51 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
 
                 elif cmd == "/counties":
                     send_telegram_message(BOT_TOKEN, chat_id, format_all_counties_overview_html())
+
+                elif cmd in ["/ar", "/arkansas"]:
+                    if not args:
+                        send_telegram_message(BOT_TOKEN, chat_id, format_arkansas_overview_html())
+                    else:
+                        ar_only = normalize_ar_county(args)
+                        # Check if args is purely a county/resort name with no APN/address/owner following it
+                        args_stripped = re.sub(r"\b(county|co\.?|ar|arkansas)\b", "", args, flags=re.I).strip(" ,.-")
+                        is_pure_ar_county = bool(ar_only and ar_only in AR_COUNTIES_75 and (
+                            re.sub(r"[^a-z]", "", args_stripped.lower()) in (ar_only, "fairfieldbay", "cherokeevillage", "horseshoebend", "pinebluff", "westhelena", "blytheville", "bellavista", "hotsprings", "hotspringsvillage", "littlerock")
+                        ))
+                        if is_pure_ar_county:
+                            send_telegram_message(BOT_TOKEN, chat_id, format_arkansas_county_card_html(ar_only))
+                        else:
+                            send_telegram_message(BOT_TOKEN, chat_id, f"💎 <i>Querying live Arkansas Statewide GIS + FEMA/NWI for:</i> <code>{args}</code>...")
+                            ar_hits = search_arkansas_parcel(args)
+                            if ar_hits:
+                                for ah in ar_hits[:3]:
+                                    send_telegram_message(BOT_TOKEN, chat_id, format_arkansas_dossier_html(ah))
+                            else:
+                                send_telegram_message(
+                                    BOT_TOKEN,
+                                    chat_id,
+                                    f"❌ No Arkansas parcel found matching <code>{args}</code>.\n"
+                                    f"• <i>Tip: Send any AR APN (e.g. <code>930-22597-000</code>, <code>888-00040-000</code>, <code>4400-08110-0000</code>), county + street, or <code>/ar</code> for all 75 counties.</i>"
+                                )
+
+                elif cmd.startswith("/") and normalize_ar_county(cmd.lstrip("/")) in AR_STANDALONE_SLASH_COUNTIES and normalize_il_county(cmd.lstrip("/")) not in IL_COUNTIES_31:
+                    ar_ck = normalize_ar_county(cmd.lstrip("/"))
+                    if not args:
+                        send_telegram_message(BOT_TOKEN, chat_id, format_arkansas_county_card_html(ar_ck))
+                    else:
+                        c_meta = AR_COUNTIES_75[ar_ck]
+                        send_telegram_message(BOT_TOKEN, chat_id, f"💎 <i>Querying live {c_meta['name']} County, AR GIS + FEMA/NWI for:</i> <code>{args}</code>...")
+                        ar_hits = search_arkansas_parcel(args, county_override=ar_ck)
+                        if ar_hits:
+                            for ah in ar_hits[:3]:
+                                send_telegram_message(BOT_TOKEN, chat_id, format_arkansas_dossier_html(ah))
+                        else:
+                            send_telegram_message(
+                                BOT_TOKEN,
+                                chat_id,
+                                f"❌ No {c_meta['name']} County, AR parcel found matching <code>{args}</code>.\n"
+                                f"• <i>Try an APN (e.g. <code>888-00040-000</code>), street name, or owner name.</i>"
+                            )
 
                 elif cmd in ["/il", "/illinois"]:
                     if not args:
@@ -1028,15 +1085,15 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                                 send_telegram_message(BOT_TOKEN, chat_id, format_parcel_dossier_html(m))
                         continue
 
-                    # 2. Prevent Illinois/Colorado/Indiana parcel IDs or county queries from falsely routing to Maryland SDAT
+                    # 2. Prevent Arkansas/Illinois/Colorado/Indiana parcel IDs or county queries from falsely routing to Maryland SDAT
                     if is_non_maryland_parcel_pattern(cleaned_q, county_hint=county_hint, state_hint=state_hint):
-                        target_label = f"{county_hint.title()} County, {state_hint}" if county_hint else "Illinois / Colorado / Indiana County Tax & GIS Portals"
+                        target_label = f"{county_hint.title()} County, {state_hint}" if county_hint else "Arkansas / Illinois / Colorado / Indiana County Tax & GIS Portals"
                         send_telegram_message(
                             BOT_TOKEN,
                             chat_id,
                             f"❌ <b>No property record found for</b> <code>{query}</code> in <b>{target_label}</b>.\n"
-                            f"• <i>Checked live Illinois (31 counties), Colorado (Conejos, Gilpin, Gunnison + GIS), and Indiana portals.</i>\n"
-                            f"• <i>Tip: Send</i> <code>/il</code> <i>for all 31 IL counties,</i> <code>/counties</code> <i>for all states, or specify</i> <code>&lt;County&gt; &lt;PIN&gt;</code>."
+                            f"• <i>Checked live Arkansas (75 counties), Illinois (31 counties), Colorado (Conejos, Gilpin, Gunnison + GIS), and Indiana portals.</i>\n"
+                            f"• <i>Tip: Send</i> <code>/ar</code> <i>for Arkansas,</i> <code>/il</code> <i>for Illinois,</i> <code>/counties</code> <i>for all states, or specify</i> <code>&lt;County&gt; &lt;APN/PIN&gt;</code>."
                         )
                         continue
 
