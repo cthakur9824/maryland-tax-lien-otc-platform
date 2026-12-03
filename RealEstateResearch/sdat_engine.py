@@ -99,38 +99,80 @@ def web_mercator_to_latlon(x: float, y: float) -> tuple[float, float]:
         return 0.0, 0.0
 
 def parse_address_components(address_str: str) -> Dict[str, str]:
-    cleaned = address_str.strip().upper()
-    cleaned = re.sub(r'[,\.]', ' ', cleaned)
-    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
-    
-    zip_match = re.search(r'\b(20\d{3}|21\d{3})\b', cleaned)
+    raw_up = address_str.strip().upper()
+    zip_match = re.search(r'\b(20\d{3}|21\d{3})\b', raw_up)
     zipcode = zip_match.group(1) if zip_match else ""
-    
+
+    city = ""
+    street_part = raw_up
+    # 1. Comma-delimited city extraction (e.g. "145 FOREST RD, GLEN BURNIE, MD 21060")
+    if "," in raw_up:
+        parts = [p.strip() for p in raw_up.split(",") if p.strip()]
+        street_part = parts[0]
+        if len(parts) >= 2:
+            c_cand = re.sub(r'\b(MD|MARYLAND|USA|US)\b', '', parts[1]).strip()
+            if zipcode:
+                c_cand = c_cand.replace(zipcode, '').strip()
+            c_cand = re.sub(r'[^A-Z\s\.\'-]', '', c_cand).strip()
+            if c_cand and len(c_cand) >= 3:
+                city = c_cand
+
+    cleaned = re.sub(r'[,\.]', ' ', street_part if city else raw_up)
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+
+    md_cities = [
+        "LINTHICUM HEIGHTS", "ELLICOTT CITY", "SILVER SPRING", "SEVERNA PARK", "SANDY SPRING",
+        "GLEN BURNIE", "PRINCE FREDERICK", "LEXINGTON PARK", "CAPITOL HEIGHTS", "COLLEGE PARK",
+        "DISTRICT HEIGHTS", "FOREST HEIGHTS", "TEMPLE HILLS", "FORT WASHINGTON", "OXON HILL",
+        "MOUNT AIRY", "NEW CARROLLTON", "TAKOMA PARK", "UPPER MARLBORO", "WHITE MARSH",
+        "OWINGS MILLS", "REISTERSTOWN", "OCEAN CITY", "SHADY SIDE", "TRACYS LANDING",
+        "BEL AIR", "ST MICHAELS", "LEONARDTOWN", "MECHANICSVILLE", "KEEDYSVILLE",
+        "WESTMINSTER", "GAITHERSBURG", "HAGERSTOWN", "CUMBERLAND", "CHESTERTOWN",
+        "CROWNSVILLE", "MILLERSVILLE", "GALESVILLE", "DAVIDSONVILLE", "CHURCHTON",
+        "EDGEWATER", "GAMBRILLS", "BALTIMORE", "ANNAPOLIS", "ROCKVILLE", "FREDERICK",
+        "SALISBURY", "CAMBRIDGE", "GREENBELT", "HYATTSVILLE", "CATONSVILLE", "COCKEYSVILLE",
+        "ESSEX", "DUNDALK", "MIDDLE RIVER", "PARKVILLE", "PIKESVILLE", "TOWSON", "COLUMBIA",
+        "PASADENA", "BROOKLYN", "EASTPORT", "CROFTON", "ODENTON", "HANOVER", "LINTHICUM",
+        "WALDORF", "OAKLAND", "ELKTON", "EASTON", "ARNOLD", "LAUREL", "SEVERN", "BOWIE", "RIVA",
+    ]
+
     num_match = re.match(r'^(\d+)\s+(.+)$', cleaned)
     street_num = ""
     street_name = ""
-    
+
     if num_match:
         street_num = num_match.group(1)
         rest = num_match.group(2)
         rest = re.sub(r'\bMD\b|\bMARYLAND\b', '', rest).strip()
         if zipcode:
             rest = rest.replace(zipcode, '').strip()
-        
-        cities = ["SEVERN", "BALTIMORE", "ANNAPOLIS", "GLEN BURNIE", "COLUMBIA", "SILVER SPRING", 
-                  "BOWIE", "ROCKVILLE", "GAITHERSBURG", "LAUREL", "ODENTON", "HANOVER", "PASADENA", "ELLICOTT CITY", "SANDY SPRING"]
-        for c in cities:
-            if rest.endswith(c):
-                rest = rest[:-len(c)].strip()
-                
+        if not city:
+            for c in sorted(md_cities, key=len, reverse=True):
+                if re.search(rf'\b{re.escape(c)}$', rest):
+                    city = c
+                    rest = re.sub(rf'\b{re.escape(c)}$', '', rest).strip()
+                    break
         street_name = rest
     else:
-        street_name = cleaned
-        
+        rest = re.sub(r'\bMD\b|\bMARYLAND\b', '', cleaned).strip()
+        if zipcode:
+            rest = rest.replace(zipcode, '').strip()
+        if not city:
+            for c in sorted(md_cities, key=len, reverse=True):
+                if re.search(rf'\b{re.escape(c)}$', rest):
+                    city = c
+                    rest = re.sub(rf'\b{re.escape(c)}$', '', rest).strip()
+                    break
+        street_name = rest
+
+    # Clean SQL single quotes
+    city = city.replace("'", "").strip()
+    street_name = street_name.replace("'", "").strip()
     return {
         "raw": address_str,
         "street_num": street_num,
         "street_name": street_name,
+        "city": city,
         "zipcode": zipcode
     }
 
@@ -171,72 +213,127 @@ def search_maryland_property(query: str, county: Optional[str] = None) -> List[D
     grid_m = re.search(r'\bGRID\s*[:#]?\s*([0-9A-Z]+)', clean_query)
     parcel_m = re.search(r'\b(?:PARCEL|PAR|PRCL)\s*[:#]?\s*([0-9A-Z]+)', clean_query)
     
+    # Build STAGED precision SQL queries (strictest first, broaden ONLY if 0 hits!)
+    # Prevents "145 FOREST RD, GLEN BURNIE" from matching "14500 FOREST VIEW DR, CUMBERLAND"!
+    staged_wheres = []
+    parsed_addr = None
+
     if map_m and parcel_m:
         map_val = map_m.group(1)
         parcel_val = parcel_m.group(1)
         map_pad = map_val.zfill(4) if map_val.isdigit() else map_val
         parcel_pad = parcel_val.zfill(4) if parcel_val.isdigit() else parcel_val
-        
         clause = f"(MAP = '{map_pad}' OR MAP LIKE '%{map_val}%') AND (PARCEL = '{parcel_pad}' OR PARCEL LIKE '%{parcel_val}%')"
         if grid_m:
             grid_val = grid_m.group(1)
             grid_pad = grid_val.zfill(4) if grid_val.isdigit() else grid_val
             clause += f" AND (GRID = '{grid_pad}' OR GRID LIKE '%{grid_val}%')"
-        where_clauses.append(clause)
-        
+        staged_wheres.append(clause)
+
     elif is_apn or (len(digits_only) >= 8 and any(k in clean_query for k in ["APN", "ACCT", "ACCOUNT", "PIN", "PARCEL"])):
-        # Match against ACCTID with multiple variations
-        where_clauses.append(f"ACCTID LIKE '%{digits_only}%'")
+        c_list = [f"ACCTID LIKE '%{digits_only}%'"]
         if len(digits_only) >= 8:
-            where_clauses.append(f"ACCTID LIKE '%{digits_only[-8:]}%'")
+            c_list.append(f"ACCTID LIKE '%{digits_only[-8:]}%'")
+        staged_wheres.append(" OR ".join(c_list))
+
     else:
-        parsed = parse_address_components(query)
-        if parsed["street_num"] and parsed["street_name"]:
-            first_word_name = parsed["street_name"].split()[0] if parsed["street_name"] else ""
-            where_clauses.append(f"(STRTNUM = {parsed['street_num']} AND (STRTNAM LIKE '%{first_word_name}%' OR ADDRESS LIKE '%{parsed['street_num']}%{first_word_name}%'))")
-        
-        clean_no_punct = re.sub(r'[^A-Z0-9\s]', ' ', clean_query)
-        words = [w for w in clean_no_punct.split() if w not in ["MD", "MARYLAND", "DR", "DRIVE", "RD", "ROAD", "ST", "STREET", "AVE", "AVENUE", "LN", "LANE", "WAY", "CT", "COURT", "MAP", "GRID", "PARCEL", "ANNE", "ARUNDEL", "BALTIMORE", "HOWARD", "MONTGOMERY"]]
-        if len(words) >= 2:
-            w_num = words[0] if words[0].isdigit() else ""
-            w_name = words[1] if words[0].isdigit() else words[0]
-            if w_num:
-                where_clauses.append(f"(ADDRESS LIKE '%{w_num}%{w_name}%')")
-            else:
-                where_clauses.append(f"(ADDRESS LIKE '%{w_name}%')")
-        elif words:
-            where_clauses.append(f"(ADDRESS LIKE '%{words[0]}%' OR ACCTID LIKE '%{words[0]}%')")
+        parsed_addr = parse_address_components(query)
+        s_num = parsed_addr["street_num"]
+        s_name = parsed_addr["street_name"]
+        s_city = parsed_addr["city"]
+        s_zip = parsed_addr["zipcode"]
 
-    if not where_clauses:
-        where_clauses.append(f"ADDRESS LIKE '%{clean_query}%'")
+        # Core street tokens (skip directional prefixes & suffix tokens for primary LIKE)
+        skip_toks = {"N", "S", "E", "W", "NE", "NW", "SE", "SW", "MD", "MARYLAND", "DR", "DRIVE", "RD", "ROAD", "ST", "STREET", "AVE", "AVENUE", "LN", "LANE", "WAY", "CT", "COURT", "BLVD", "PL", "CIR", "TRL", "HWY", "PKWY"}
+        name_words = [w for w in re.sub(r'[^A-Z0-9\s]', ' ', s_name).split() if w and w not in skip_toks]
+        first_word = name_words[0] if name_words else (s_name.split()[0] if s_name else "")
 
-    where_expr = " OR ".join(where_clauses)
-    
-    if detected_county:
-        county_upper = detected_county.strip().upper()
-        jurs = COUNTY_JURS_MAP.get(county_upper, county_upper[:4])
-        where_expr = f"({where_expr}) AND (JURSCODE = '{jurs}')"
+        city_filter = f"(UPPER(CITY) LIKE '%{s_city}%' OR UPPER(PREMCITY) LIKE '%{s_city}%')" if s_city else ""
+        zip_filter = f"(ZIPCODE = '{s_zip}' OR PREMZIP = '{s_zip}')" if s_zip else ""
 
-    params = {
-        "where": where_expr,
-        "outFields": "*",
-        "f": "json",
-        "returnGeometry": "true",
-        "resultRecordCount": 5
-    }
-    
+        if s_num and first_word:
+            # Exact street number with space boundary ('145 %') so 145 NEVER matches 14500!
+            base_exact = f"((STRTNUM = {s_num} AND UPPER(STRTNAM) LIKE '%{first_word}%') OR UPPER(ADDRESS) LIKE '{s_num} {first_word}%' OR UPPER(ADDRESS) LIKE '{s_num} % {first_word}%')"
+            if city_filter and zip_filter:
+                staged_wheres.append(f"{base_exact} AND {city_filter} AND {zip_filter}")
+            if city_filter:
+                staged_wheres.append(f"{base_exact} AND {city_filter}")
+            if zip_filter:
+                staged_wheres.append(f"{base_exact} AND {zip_filter}")
+            staged_wheres.append(base_exact)
+        elif first_word:
+            base_street = f"(UPPER(STRTNAM) LIKE '%{first_word}%' OR UPPER(ADDRESS) LIKE '%{first_word}%')"
+            if city_filter:
+                staged_wheres.append(f"{base_street} AND {city_filter}")
+            if zip_filter:
+                staged_wheres.append(f"{base_street} AND {zip_filter}")
+            staged_wheres.append(base_street)
+        else:
+            safe_q = clean_query.replace("'", "")
+            staged_wheres.append(f"UPPER(ADDRESS) LIKE '%{safe_q}%' OR ACCTID LIKE '%{safe_q}%'")
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     }
-    
+
+    features = []
     try:
-        resp = requests.get(MD_PROPERTY_DATA_URL, params=params, headers=headers, timeout=12)
-        if resp.status_code != 200:
+        for base_where in staged_wheres:
+            where_expr = base_where
+            if detected_county:
+                county_upper = detected_county.strip().upper()
+                jurs = COUNTY_JURS_MAP.get(county_upper, county_upper[:4])
+                where_expr = f"({where_expr}) AND (JURSCODE = '{jurs}')"
+
+            params = {
+                "where": where_expr,
+                "outFields": "*",
+                "f": "json",
+                "returnGeometry": "true",
+                "resultRecordCount": 12
+            }
+            resp = requests.get(MD_PROPERTY_DATA_URL, params=params, headers=headers, timeout=12)
+            if resp.status_code != 200:
+                continue
+            data = resp.json()
+            if data.get("features"):
+                features = data["features"]
+                break
+
+        if not features:
             return []
-            
-        data = resp.json()
-        features = data.get("features", [])
-        
+
+        # Rank matched features so exact house #, exact street name/suffix, and exact city ALWAYS rank #1
+        if parsed_addr and len(features) > 1:
+            t_num = parsed_addr["street_num"]
+            t_name = parsed_addr["street_name"]
+            t_city = parsed_addr["city"]
+            t_zip = parsed_addr["zipcode"]
+
+            def _score_feat(ft):
+                at = ft.get("attributes") or {}
+                sc = 0
+                f_addr = str(at.get("ADDRESS") or "").upper().strip()
+                f_num = str(at.get("STRTNUM") or "").strip()
+                f_city = str(at.get("CITY") or at.get("PREMCITY") or "").upper().strip()
+                f_zip = str(at.get("ZIPCODE") or at.get("PREMZIP") or "").strip()
+                if t_num and (f_num == t_num or re.match(rf"^{re.escape(t_num)}\b", f_addr)):
+                    sc += 50
+                if t_name and f_addr.startswith(f"{t_num} {t_name}".strip()):
+                    sc += 40
+                elif t_name and t_name in f_addr:
+                    sc += 25
+                if t_city and t_city == f_city:
+                    sc += 35
+                elif t_city and t_city in f_city:
+                    sc += 20
+                if t_zip and f_zip.startswith(t_zip):
+                    sc += 30
+                return -sc
+
+            features.sort(key=_score_feat)
+
+        features = features[:5]
         results = []
         for feat in features:
             attrs = feat.get("attributes", {})

@@ -745,6 +745,112 @@ def background_auto_sync_worker():
             print(f"Auto-sync worker notice: {e}")
 
 
+# Native Telegram Slash-Command Menu (shown in Telegram's "/" Menu button)
+BOT_MENU_COMMANDS = [
+    {"command": "help", "description": "📖 Full Bot User Manual & copy-paste examples"},
+    {"command": "states", "description": "🇺🇸 50-State / 3,143-County master hub"},
+    {"command": "liens", "description": "🟢 Tax Lien states (15 + DC: FL, MD, IL, NJ, CO...)"},
+    {"command": "deeds", "description": "🔵 Pure Tax Deed states (18: AR, NC, VA, WI, MN...)"},
+    {"command": "redeemable", "description": "🟣 Redeemable Deed states (TX 25%/50%, GA 20%...)"},
+    {"command": "hybrid", "description": "🟡 Hybrid states (PA, OH, SC, AL, LA, MO, NY...)"},
+    {"command": "state", "description": "📜 State playbook or lookup (/state TX)"},
+    {"command": "comp", "description": "📊 Live GIS Comp & Offer Report + share links"},
+    {"command": "contact", "description": "📞 Owner contact, skip-trace & offer SMS"},
+    {"command": "ar", "description": "💎 Arkansas 75-county live GIS & trap detector"},
+    {"command": "il", "description": "🌽 Illinois 31-county live tax lien hub"},
+    {"command": "counties", "description": "🗺 All active multi-state county databases"},
+    {"command": "gradea", "description": "🏆 Maryland Grade A Title Confluence OTC deals"},
+    {"command": "deals", "description": "💰 Top Maryland low-LTV OTC deals (/deals Kent)"},
+    {"command": "lookup", "description": "🦀 Maryland SDAT property lookup"},
+    {"command": "title", "description": "⚖️ Maryland Chain of Title & Confluence Score"},
+    {"command": "tax", "description": "🧾 Maryland county tax bill & OTC status"},
+    {"command": "offer", "description": "🎯 Maryland investor offer & bid calculator"},
+    {"command": "save", "description": "💾 Save Maryland dossier to Obsidian wiki"},
+    {"command": "sync", "description": "🔄 Auto-sync Maryland county OTC lists"},
+    {"command": "import", "description": "📎 Import CSV/XLSX/PDF tax sale list"},
+    {"command": "conejos", "description": "🏔 Conejos County, CO 2026 tax liens"},
+    {"command": "gilpin", "description": "🏔 Gilpin County, CO 2026 tax liens"},
+    {"command": "gunnison", "description": "🏔 Gunnison County, CO 2026 tax liens"},
+    {"command": "fulton", "description": "🏛 Fulton County, IN sheriff sale parcels"},
+    {"command": "5k", "description": "💵 Gunnison CO $5,000 budget bid plan"},
+]
+
+
+def register_telegram_bot_commands(token: str, session: Optional[requests.Session] = None) -> bool:
+    """Register the native Telegram '/' slash-command menu via Bot API setMyCommands."""
+    try:
+        client = session or requests
+        url = f"https://api.telegram.org/bot{token}/setMyCommands"
+        resp = client.post(url, json={"commands": BOT_MENU_COMMANDS}, timeout=15)
+        ok = (resp.status_code == 200 and resp.json().get("ok") is True)
+        if ok:
+            print(f"Registered {len(BOT_MENU_COMMANDS)} native Telegram menu commands via setMyCommands.")
+        else:
+            print(f"setMyCommands notice: HTTP {resp.status_code} {resp.text[:160]}")
+        return ok
+    except Exception as e:
+        print(f"setMyCommands exception: {e}")
+        return False
+
+
+def format_bot_user_manual_html() -> str:
+    """Comprehensive HTML Bot User Manual returned on /help, /start, /manual, /commands, /menu."""
+    return (
+        "📖 <b>BOT USER MANUAL — 50-STATE REAL ESTATE &amp; TAX SALE BOT</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "💡 <b>No State Switching Needed!</b> Just paste any U.S. street address (with city/state) OR an Arkansas APN, Illinois PIN, Colorado Account, or Maryland SDAT ID directly in chat.\n"
+        "• <i>Tip:</i> Tap Telegram's <b>Menu (/)</b> button anytime to browse clickable commands!\n"
+        "• <i>Bare APNs outside MD/AR/IL/CO:</i> Put the 2-letter state first (e.g. <code>/nc 1703688870</code>, <code>/nj 1111_3504_18</code>).\n\n"
+
+        "🇺🇸 <b>1. BROWSE BY TAX SALE REGIME (50 STATES + DC | 3,143 COUNTIES)</b>\n"
+        "• <code>/states</code> — Master 50-state hub + 11 Free Live GIS states (825 co) + 12 Non-Disclosure states\n"
+        "• <code>/liens</code> — 🟢 <b>Tax Lien States (15 + DC):</b> FL, MD, IL, NJ, AZ, CO, IN, IA, WV, WY, etc.\n"
+        "• <code>/deeds</code> — 🔵 <b>Pure Tax Deed States (18):</b> AR, NC, VA, WI, MN, CA, MI, NV, WA, etc.\n"
+        "• <code>/redeemable</code> — 🟣 <b>Redeemable Deed States (8):</b> TX (25%/50%), GA (20%), TN (12%), DE, CT, etc.\n"
+        "• <code>/hybrid</code> — 🟡 <b>Hybrid States (9):</b> PA, OH, SC, AL, LA, MO, NY, OK, MA\n\n"
+
+        "📜 <b>2. STATE PLAYBOOKS &amp; DIRECT 2-LETTER LOOKUPS</b>\n"
+        "• <code>/state TX</code> | <code>/state FL</code> | <code>/state NC</code> | <code>/state NJ</code> | <code>/state PA</code> — Full rules, statutory rate, redemption window, bidding format, platforms &amp; SOS link\n"
+        "• <code>/&lt;st&gt;</code> — Fast 2-letter shortcuts: <code>/tx</code>, <code>/fl</code>, <code>/ga</code>, <code>/nc</code>, <code>/nj</code>, <code>/wi</code>, <code>/mn</code>, <code>/va</code>, <code>/wv</code>, <code>/in</code>, <code>/oh</code>, <code>/pa</code>, <code>/tn</code>, <code>/sc</code>, <code>/ca</code>\n"
+        "• <code>/&lt;st&gt; &lt;Address or APN&gt;</code> — Direct live lookup (e.g. <code>/nc 100 Fayetteville St, Raleigh</code> or <code>/tx 1600 Congress Ave, Austin</code>)\n\n"
+
+        "📊 <b>3. COMP REPORTS, OFFER MATRIX &amp; SHAREABLE LINKS (ALL 50 STATES)</b>\n"
+        "• <code>/comp &lt;Address or APN&gt;</code> — Live GIS comps, FEMA flood, USFWS wetland, Seller Opening Offer &amp; MAO, Auction Max Bid, Buyer Wholesale/CFD pricing, State Regime rules &amp; <b>3 Web Links</b>:\n"
+        "  1️⃣ <b>Investor Link:</b> Full internal numbers + owner skip-trace (keep private!)\n"
+        "  2️⃣ <b>Buyer Link (<code>&amp;view=buyer</code>):</b> Hides MAO, spread, skip-trace &amp; tax-sale strategy\n"
+        "  3️⃣ <b>Seller Link (<code>&amp;view=seller</code>):</b> Clean cash offer brief — hides resale spread\n"
+        "• <code>/comp save &lt;Address or APN&gt;</code> — Generates report &amp; saves to Obsidian Wiki\n"
+        "<b>Copy-Paste Examples:</b>\n"
+        "• <code>/comp 100 Fayetteville St, Raleigh, NC 27601</code> <i>(NC OneMap + Comps)</i>\n"
+        "• <code>/comp 125 W State St, Trenton, NJ 08608</code> <i>(NJGIN + Real Recorded Sales!)</i>\n"
+        "• <code>/comp 218 Ferndale St N, Maplewood, MN 55119</code> <i>(MnGeo PRISM + Comps)</i>\n"
+        "• <code>/comp 210 Martin Luther King Jr Blvd, Madison, WI 53703</code> <i>(WI GIS)</i>\n"
+        "• <code>/comp 1600 Congress Ave, Austin, TX 78701</code> <i>(TX Redeemable 25%/50%)</i>\n"
+        "• <code>/comp 145 Forest Rd, Glen Burnie, MD</code> or <code>/comp 354028781200</code> <i>(MD SDAT)</i>\n"
+        "• <code>/comp 930-22597-000</code> <i>(AR 75-County GIS)</i>\n\n"
+
+        "📞 <b>4. OWNER CONTACT &amp; SKIP-TRACE (ALL 50 STATES)</b>\n"
+        "• <code>/contact &lt;Address or APN&gt;</code> <i>(aliases: <code>/skip</code>, <code>/owner</code>)</i> — Owner of record, absentee mailing address (auto-targets mailing city/state!), SOS LLC links, reverse-address lookup links, ready-to-send offer SMS, &amp; live phone/email via <code>TRACERFY_API_KEY</code>\n"
+        "• <i>Examples:</i> <code>/contact 145 Forest Rd, Glen Burnie</code> | <code>/contact 354028781200</code> | <code>/contact 930-22597-000</code>\n\n"
+
+        "💎 <b>5. DEEP COUNTY ENGINES (AR, IL, CO, IN)</b>\n"
+        "• <code>/ar</code> — Arkansas 75-county live GIS + POA/SID/sliver trap detector (<code>/sharp</code>, <code>/vanburen</code>, <code>/jefferson</code>, <code>/phillips</code>, <code>/mississippi</code>, <code>/benton</code>, <code>/garland</code>)\n"
+        "• <code>/il</code> — Illinois 31 priority counties (<code>/cook</code>, <code>/dupage</code>, <code>/lake</code>, <code>/kane</code>, <code>/will</code>, <code>/peoria</code>, <code>/stclair</code>)\n"
+        "• <code>/counties</code> — Active county export databases: <code>/conejos</code>, <code>/gilpin</code>, <code>/gunnison</code>, <code>/fulton</code>, <code>/5k</code>\n\n"
+
+        "🦀 <b>6. MARYLAND SDAT, TITLE SEARCH &amp; OTC SUITE (MD-ONLY)</b>\n"
+        "• <code>/lookup &lt;address/APN&gt;</code> — Full SDAT dossier, zoning &amp; deed history\n"
+        "• <code>/title &lt;address/APN&gt;</code> — Chain of Title, Liber/Folio &amp; Confluence Score\n"
+        "• <code>/tax &lt;address/APN&gt;</code> — County tax bill &amp; OTC lien status\n"
+        "• <code>/offer &lt;address/APN&gt;</code> — Investor bidding &amp; offer math\n"
+        "• <code>/save &lt;address/APN&gt;</code> — Save MD dossier to Obsidian Wiki\n"
+        "• <code>/gradea</code> — All Maryland Grade A Title Confluence OTC deals\n"
+        "• <code>/deals [county]</code> — Top low-LTV OTC deals (e.g. <code>/deals Kent</code>, <code>/deals Anne Arundel</code>)\n"
+        "• <code>/sync</code> — Live-crawl Maryland county websites for updated OTC lists\n"
+        "• <code>/import &lt;url&gt; [County]</code> or 📎 <b>Drop any .csv / .xlsx / .pdf file</b> into chat to auto-index!"
+    )
+
+
 # ==================== BOT POLLING ENGINE ====================
 def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
     print("Starting Maryland Real Estate Research Telegram Bot...")
@@ -775,15 +881,18 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
     except Exception as e:
         print(f"Webhook clear notice: {e}")
 
+    # Populate Telegram's native "/" command menu picker for easy one-tap access
+    register_telegram_bot_commands(BOT_TOKEN, session=session)
+
     if send_startup_ping:
         try:
             send_telegram_message(
                 BOT_TOKEN,
                 DEFAULT_CHAT_ID,
                 "🚀 <b>50-State Real Estate &amp; Tax Sale Intelligence Bot Online!</b>\n"
-                "• <b>🇺🇸 ALL 50 STATES (3,143 Counties) Categorized by Regime:</b> 🟢 <code>/liens</code> (Tax Lien) | 🔵 <code>/deeds</code> (Pure Tax Deed) | 🟣 <code>/redeemable</code> (Redeemable Deed) | 🟡 <code>/hybrid</code> | <code>/states</code> | <code>/state TX</code>\n"
-                "• <b>⚡ 11 States / 700+ Counties FREE Live Parcel GIS:</b> <code>MD, AR, IL, CO, NC, WI, NJ (+Sales!), MN, IN, WV, VA</code> + All 3,143 Counties live via Census Geocoder + FEMA + NWI!\n"
-                "• <b>📊 Comp Reports + Owner Skip-Trace:</b> <code>/comp &lt;Any U.S. Address or APN&gt;</code> &amp; <code>/contact &lt;Address or APN&gt;</code>"
+                "• <b>📖 Full Guide &amp; Command Menu:</b> Send <code>/help</code> (or tap Telegram's <b>Menu (/)</b> button for all 26 clickable commands!)\n"
+                "• <b>🇺🇸 50 States / 3,143 Counties:</b> 🟢 <code>/liens</code> | 🔵 <code>/deeds</code> | 🟣 <code>/redeemable</code> | 🟡 <code>/hybrid</code> | <code>/states</code> | <code>/state TX</code>\n"
+                "• <b>📊 Comps &amp; Skip-Trace:</b> <code>/comp &lt;Address or APN&gt;</code> | <code>/contact &lt;Address or APN&gt;</code> <i>(MD exact house-# + city &amp; absentee mailing lookup updated!)</i>"
             )
         except Exception as e:
             print(f"Startup notification notice: {e}")
@@ -879,32 +988,12 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
 
                 print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] Received from {chat_id}: {text}")
 
-                cmd = text.split()[0].lower() if text.split() else ""
-                args = text[len(cmd):].strip()
+                raw_cmd = text.split()[0] if text.split() else ""
+                cmd = raw_cmd.lower().split("@")[0] if raw_cmd.startswith("/") else raw_cmd.lower()
+                args = text[len(raw_cmd):].strip()
 
-                if cmd in ["/start", "/help"]:
-                    help_txt = (
-                        "🏛 *50-STATE REAL ESTATE & TAX SALE INTELLIGENCE BOT*\n\n"
-                        "Send ANY U.S. street address (all 50 states / 3,143 counties) OR any Parcel ID — **AR APN** (`930-22597-000`), **IL PIN** (`33-31-402-022-0000`), **CO** (`R017432`), **MD** SDAT, **NC/WI/NJ/MN/IN/WV/VA**!\n\n"
-                        "*🇺🇸 50-State Tax Sale Regime Directories:*\n"
-                        "• `/states` - 🇺🇸 *50-State / 3,143-County Master Hub (11 Free Live GIS States + Disclosure Map)*\n"
-                        "• `/liens` - 🟢 *Tax Lien States (15 + DC: FL, MD, IL, NJ, AZ, CO, IN, IA, WV, etc.)*\n"
-                        "• `/deeds` - 🔵 *Pure Tax Deed States (18: AR, NC, VA, WI, MN, CA, MI, NV, WA, etc.)*\n"
-                        "• `/redeemable` - 🟣 *Redeemable Tax Deed States (8: TX 25%/50%, GA 20%, TN 12%, DE, CT, etc.)*\n"
-                        "• `/hybrid` - 🟡 *Hybrid States (9: PA, OH, SC, AL, LA, MO, NY, OK, MA)*\n"
-                        "• `/state <ST>` or `/<st> [Address/APN]` - 📜 *State Statutory Playbook OR Live Property Lookup (e.g. `/state TX`, `/nc 222 W Hargett St, Raleigh`, `/nj 125 W State St, Trenton`, `/fl`)*\n\n"
-                        "*📊 Automated Comp Report, Skip-Trace & Shareable Link Commands:*\n"
-                        "• `/comp <Any U.S. Address or APN>` - 📊 *Live Free GIS Comps, State Regime Rules, Owner Contact/Skip-Trace, Seller MAO, Buyer Price & Shareable Buyer/Seller Web Links!*\n"
-                        "• `/contact <Address or APN>` (or `/skip`) - 📞 *Pull Owner Phone, Email (Tracerfy), Mailing Addr, SOS LLC Links & Copy-Paste Offer SMS!*\n"
-                        "• `/comp save <Address or APN>` - 💾 *Generate Comp Report AND save directly to Obsidian Wiki*\n\n"
-                        "*💎 Deep County Engines (AR, IL, CO, IN, MD):*\n"
-                        "• `/ar` or `/<ar_county>` - 💎 *Arkansas 75 Counties Live GIS + Trap Detector (`/sharp`, `/vanburen`, `/jefferson`, `/phillips`, `/mississippi`, `/benton`, `/garland`)*\n"
-                        "• `/il` or `/<il_county>` - 🌽 *Illinois 31 Priority Counties (`/cook`, `/dupage`, `/lake`, `/kane`, `/will`, `/peoria`, `/stclair`)*\n"
-                        "• `/counties` - 🗺 *Active County Export Databases (`/conejos`, `/gilpin`, `/gunnison`, `/fulton`, `/5k`)*\n"
-                        "• `/lookup`, `/title`, `/tax`, `/offer`, `/save`, `/gradea`, `/deals`, `/sync` - 🦀 *Maryland SDAT, Title Search & OTC Suite*\n"
-                        "• *Upload File* - 📎 Drop any `.csv`, `.xlsx`, or `.pdf` tax sale list into chat to auto-index!"
-                    )
-                    send_telegram_message(BOT_TOKEN, chat_id, help_txt)
+                if cmd in ["/start", "/help", "/manual", "/commands", "/menu"]:
+                    send_telegram_message(BOT_TOKEN, chat_id, format_bot_user_manual_html())
 
                 elif cmd in ["/states", "/50states", "/usa", "/us"]:
                     send_telegram_message(BOT_TOKEN, chat_id, format_all_50_states_overview_html())

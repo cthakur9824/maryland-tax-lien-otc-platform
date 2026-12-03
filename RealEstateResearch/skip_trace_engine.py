@@ -286,7 +286,20 @@ def build_manual_lookup_links(owner_info: Dict[str, Any], city: str, state: str,
     st = (state or "").strip().upper()
     sos_url = STATE_SOS_URLS.get(st, f"https://www.google.com/search?q={urllib.parse.quote(st + ' secretary of state business search')}")
     name_q = owner_info.get("search_name") or owner_info.get("clean_name") or ""
-    loc_q = f"{city} {st}".strip()
+    prop_loc_q = f"{city} {st}".strip()
+
+    # For absentee owners, target people-search name lookups at their MAILING city/state (where phone/email is registered!)
+    mail_clean = str(mailing_address or "").strip()
+    mail_loc_q = ""
+    if mail_clean and "Check County" not in mail_clean and "See " not in mail_clean and "," in mail_clean:
+        m_parts = [p.strip() for p in mail_clean.split(",") if p.strip()]
+        if len(m_parts) >= 2:
+            tail = " ".join(m_parts[1:]).strip()
+            m_csz = re.search(r"([A-Za-z][A-Za-z\s\.'-]{1,28}?)\s+([A-Z]{2})(?:\s+(\d{5}))?", tail)
+            if m_csz:
+                mail_loc_q = f"{m_csz.group(1).strip()} {m_csz.group(2).strip()}".strip()
+
+    loc_q = mail_loc_q or prop_loc_q
     is_street_as_owner = bool(re.match(r"^\d+\s+[A-Za-z]", name_q))
 
     links: Dict[str, str] = {}
@@ -303,8 +316,7 @@ def build_manual_lookup_links(owner_info: Dict[str, Any], city: str, state: str,
         links["whitepages"] = f"https://www.whitepages.com/name/{name_slug}/{loc_slug}" if loc_slug else f"https://www.whitepages.com/name/{name_slug}"
         links["google_person"] = f"https://www.google.com/search?q={urllib.parse.quote(f'\"{name_q}\" {loc_q} phone')}"
 
-    # Reverse-address lookup on Tax Mailing Address (crucial for MD iMAP where owner name is redacted!)
-    mail_clean = str(mailing_address or "").strip()
+    # Reverse-address lookup on Tax Mailing Address (crucial for MD iMAP & absentee owners!)
     if mail_clean and "Check County" not in mail_clean and re.match(r"^\d+\s+[A-Za-z]", mail_clean):
         parts = [p.strip() for p in mail_clean.split(",")]
         m_street = parts[0]
@@ -318,7 +330,7 @@ def build_manual_lookup_links(owner_info: Dict[str, Any], city: str, state: str,
         links["google_mailing"] = f"https://www.google.com/search?q={urllib.parse.quote(f'\"{mail_clean}\" owner phone')}"
 
     if address and address not in ("Vacant / Unaddressed", "0", "N/A"):
-        links["google_address"] = f"https://www.google.com/search?q={urllib.parse.quote(f'{address} {loc_q}')}"
+        links["google_address"] = f"https://www.google.com/search?q={urllib.parse.quote(f'{address} {prop_loc_q}')}"
     return links
 
 
