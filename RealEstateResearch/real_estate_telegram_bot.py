@@ -60,6 +60,11 @@ from comp_report_engine import (
     generate_comp_report,
     format_comp_telegram_html,
     save_comp_report_to_obsidian,
+    _resolve_subject_parcel,
+)
+from skip_trace_engine import (
+    get_owner_contact_intel,
+    format_standalone_contact_telegram_html,
 )
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -329,6 +334,50 @@ def format_property_card(prop: dict, tax_info: dict) -> str:
         msg += f"• *Jurisdiction:* **{county_name}** (`{jurs_code}`) — 6-Month Statutory Redemption Window\n"
         msg += f"• _Note: Property is an off-market private parcel (not in county tax default)._\n\n"
 
+    # Owner Contact & Skip-Trace Intelligence (Maryland SDAT card — Markdown format)
+    try:
+        full_mail = ", ".join(p for p in [mail_line1, mail_city, f"{mail_state} {owner_mail.get('zip') or ''}".strip()] if p and str(p).strip() not in ("N/A", "None", ""))
+        ct = get_owner_contact_intel(
+            owner_name=owner_name,
+            apn=str(acct),
+            county=str(county_name),
+            state="MD",
+            address=str(addr),
+            city=str(city),
+            zipcode=str(zipcode),
+            mailing_address=full_mail,
+            is_absentee=bool(is_absentee),
+        )
+        msg += f"📞 *Owner Contact & Lead Intel:*\n"
+        msg += f"• *Entity Type:* {ct['entity_type']}\n"
+        if ct.get("phones"):
+            p_md = " | ".join(f"`{x['number']}` ({x['type']}{' DNC' if x.get('dnc') else ''})" for x in ct["phones"][:3])
+            msg += f"• ☎️ *Phone(s):* {p_md}\n"
+        if ct.get("emails"):
+            e_md = ", ".join(f"`{e}`" for e in ct["emails"][:2])
+            msg += f"• 📧 *Email(s):* {e_md}\n"
+        if not ct.get("phones") and not ct.get("emails"):
+            msg += (
+                "• _Skip-Trace: No match ($0 billed)_\n"
+                if ct.get("api_configured")
+                else "• _Add `TRACERFY_API_KEY` in Render ($0.02/hit) for auto phone & email_\n"
+            )
+        lk = ct.get("lookup_links") or {}
+        lk_md = []
+        if lk.get("sos_registry"):
+            lk_md.append(f"[MD SOS]({lk['sos_registry']})")
+        if lk.get("truepeoplesearch"):
+            lk_md.append(f"[TruePeople]({lk['truepeoplesearch']})")
+        if lk.get("reverse_mailing_tps"):
+            lk_md.append(f"[Reverse Mail]({lk['reverse_mailing_tps']})")
+        if lk.get("reverse_mailing_fps"):
+            lk_md.append(f"[FastPeople]({lk['reverse_mailing_fps']})")
+        if lk_md:
+            msg += f"• 🔎 *1-Click Lookup:* {' | '.join(lk_md[:3])}\n"
+        msg += "\n"
+    except Exception:
+        pass
+
     dossier_url = title_res["links"].get("dossier_url", "")
     sdat_card_url = prop.get("sdat_web_url") or title_res["links"]["sdat_url"]
     sdat_search_url = prop.get("sdat_search_url") or title_res["links"].get("sdat_search_url") or "https://sdat.dat.maryland.gov/RealProperty/Pages/default.aspx"
@@ -340,7 +389,7 @@ def format_property_card(prop: dict, tax_info: dict) -> str:
         msg += f" | 📍 [Google Maps]({gmaps_url})"
     msg += f"\n🗺 [MD Plats (No Login)]({plats_url}) | 📜 [MDLandRec (Free Login Req.)]({title_res['links']['mdlandrec_url']})"
     msg += f"\n━━━━━━━━━━━━━━━━━━━━━\n"
-    msg += f"💡 _Commands: `/title {acct}` | `/tax {acct}` | `/offer {acct}` | `/save {acct}`_"
+    msg += f"💡 _Commands: `/comp {acct}` | `/contact {acct}` | `/title {acct}` | `/tax {acct}` | `/save {acct}`_"
 
     return msg
 
@@ -828,8 +877,9 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                     help_txt = (
                         "🏛 *MULTI-STATE REAL ESTATE & TAX LIEN INTELLIGENCE BOT*\n\n"
                         "Send me any Parcel ID directly — **Arkansas APN** (`930-22597-000`, `888-00040-000`, `4400-08110-0000`), **Illinois PIN** (`33-31-402-022-0000`, `06-15-117-021`), **Colorado** (`R017432`, `R074851`), **Indiana** (`25-12-19-200-001.012-004`), or **Maryland** address/APN!\n\n"
-                        "*Automated Comp Report & Shareable Link Generator:*\n"
-                        "• `/comp <Address or APN>` - 📊 *Live Free GIS Comps, FEMA/NWI Adjustments, Seller MAO, Buyer Wholesale Price & Shareable Buyer/Seller Web Links!*\n"
+                        "*Automated Comp Report, Skip-Trace & Shareable Link Commands:*\n"
+                        "• `/comp <Address or APN>` - 📊 *Live Free GIS Comps, Owner Contact/Skip-Trace, Seller MAO, Buyer Price & Shareable Buyer/Seller Web Links!*\n"
+                        "• `/contact <Address or APN>` (or `/skip`) - 📞 *Pull Owner Phone, Email (Tracerfy), Mailing Addr, SOS LLC Links & Copy-Paste Offer SMS!*\n"
                         "• `/comp save <Address or APN>` - 💾 *Generate Comp Report AND save directly to Obsidian Wiki*\n\n"
                         "*Arkansas 75-County Live GIS, COSL & Trap Detector Commands:*\n"
                         "• `/ar` or `/arkansas` - 💎 *View Arkansas 75-County Statewide Live GIS, FEMA/NWI & Auto Trap Detector*\n"
@@ -907,6 +957,39 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                                     )
                                 except Exception as se:
                                     send_telegram_message(BOT_TOKEN, chat_id, f"⚠️ Report generated, but could not save locally: {se}")
+
+                elif cmd in ["/contact", "/skip", "/skiptrace", "/owner"]:
+                    if not args:
+                        send_telegram_message(
+                            BOT_TOKEN,
+                            chat_id,
+                            "📞 <b>OWNER CONTACT &amp; SKIP-TRACE LOOKUP</b>\n"
+                            "━━━━━━━━━━━━━━━━━━━━\n"
+                            "Pull Owner of Record, Mailing Address, LLC Registry / 1-Click Lookup links, ready-to-send SMS offer script, and <b>live Phone/Email via Tracerfy API</b> (<code>TRACERFY_API_KEY</code>).\n\n"
+                            "<b>Examples:</b>\n"
+                            "• <code>/contact 2208008388</code> (MD SDAT Account)\n"
+                            "• <code>/contact 3809 Chestnut Grove Rd, Keedysville MD</code>\n"
+                            "• <code>/contact 930-22597-000</code> (Pine Bluff, AR)\n"
+                            "• <code>/contact 888-00040-000</code> (Sharp Co, AR)"
+                        )
+                    else:
+                        send_telegram_message(BOT_TOKEN, chat_id, f"📞 <i>Pulling owner contact &amp; skip-trace intel for:</i> <code>{args}</code>...")
+                        subj = _resolve_subject_parcel(args)
+                        if not subj:
+                            send_telegram_message(BOT_TOKEN, chat_id, f"❌ Parcel not found for <code>{args}</code>. Try an exact APN, SDAT Account ID, or full street address.")
+                        else:
+                            ct = get_owner_contact_intel(
+                                owner_name=subj.get("owner", ""),
+                                apn=subj.get("apn", ""),
+                                county=subj.get("county", ""),
+                                state=subj.get("state", ""),
+                                address=subj.get("address", ""),
+                                city=subj.get("city", ""),
+                                zipcode=subj.get("zip", ""),
+                                mailing_address=subj.get("mailing_address", ""),
+                                is_absentee=bool(subj.get("is_absentee", False)),
+                            )
+                            send_telegram_message(BOT_TOKEN, chat_id, format_standalone_contact_telegram_html(subj, ct))
 
                 elif cmd in ["/ar", "/arkansas"]:
                     if not args:

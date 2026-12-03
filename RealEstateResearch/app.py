@@ -801,6 +801,7 @@ class LivePlatformHandler(BaseHTTPRequestHandler):
         if path == "/api/comp":
             qs = urllib.parse.parse_qs(parsed.query)
             q = (qs.get("q") or [""])[0].strip()
+            view = (qs.get("view") or ["investor"])[0].strip().lower()
             if not q:
                 self._send_json({"error": "Missing query parameter q"}, 400)
                 return
@@ -808,7 +809,13 @@ class LivePlatformHandler(BaseHTTPRequestHandler):
             if not report:
                 self._send_json({"status": "not_found", "query": q}, 404)
                 return
-            self._send_json({"status": "ok", "report": report})
+            if view in ("buyer", "seller"):
+                # Strip private skip-trace / contact info on public share API calls
+                safe_rep = dict(report)
+                safe_rep.pop("contact", None)
+                self._send_json({"status": "ok", "view": view, "report": safe_rep})
+                return
+            self._send_json({"status": "ok", "view": "investor", "report": report})
             return
 
         if path == "/parcel":

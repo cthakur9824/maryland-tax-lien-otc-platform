@@ -42,6 +42,11 @@ from arkansas_parcel_engine import (
     FEMA_NFHL_URL,
     USFWS_NWI_URL,
 )
+from skip_trace_engine import (
+    get_owner_contact_intel,
+    format_contact_section_telegram_html,
+)
+from tax_lien_checker import inspect_property_tax_status
 
 BRAND_NAME = os.environ.get("COMPANY_BRAND_NAME", "Landsswap LLC")
 
@@ -195,6 +200,20 @@ def _normalize_maryland_subject(prop: Dict[str, Any]) -> Dict[str, Any]:
     fema = _fetch_fema_zone(lat, lon)
     wetland = _fetch_nwi_wetland(lat, lon)
 
+    om = prop.get("owner_mailing") or {}
+    mail_parts = [p for p in [om.get("line1"), om.get("line2"), om.get("city"), f"{om.get('state') or ''} {om.get('zip') or ''}".strip()] if p and str(p).strip() not in ("None", "0")]
+    mailing_str = ", ".join(str(p).strip() for p in mail_parts) or "See MD SDAT"
+    is_absentee = bool(om.get("is_absentee", False))
+
+    owner_of_rec = ""
+    try:
+        tx = inspect_property_tax_status(prop)
+        owner_of_rec = str(tx.get("owner_of_record") or "").strip()
+    except Exception:
+        pass
+    if not owner_of_rec or owner_of_rec in ("N/A", "None"):
+        owner_of_rec = str(om.get("line1") or "See MD SDAT").strip()
+
     return {
         "state": "MD",
         "county": jurs,
@@ -215,7 +234,9 @@ def _normalize_maryland_subject(prop: Dict[str, Any]) -> Dict[str, Any]:
         "county_val": tot_val,
         "last_sale_price": float(trans.get("consideration_price") or 0.0),
         "last_sale_date": str(trans.get("transfer_date") or "N/A"),
-        "owner": str((prop.get("owner_mailing") or {}).get("line1") or "See SDAT"),
+        "owner": owner_of_rec,
+        "mailing_address": mailing_str,
+        "is_absentee": is_absentee,
         "lat": lat,
         "lon": lon,
         "fema": fema,
@@ -271,6 +292,8 @@ def _normalize_multistate_subject(d: Dict[str, Any]) -> Dict[str, Any]:
         "last_sale_price": float(d.get("sale_price") or 0.0),
         "last_sale_date": str(d.get("sale_date") or "N/A"),
         "owner": str(d.get("owner") or d.get("owners_tyler") or "N/A"),
+        "mailing_address": str(d.get("mailing_address") or "Check County Assessor / Tax Bill"),
+        "is_absentee": bool(d.get("mailing_address") and state not in str(d.get("mailing_address")).upper()),
         "lat": lat,
         "lon": lon,
         "fema": fema,
@@ -749,6 +772,18 @@ def generate_comp_report(raw_query: str) -> Optional[Dict[str, Any]]:
 
     pricing = compute_valuation_and_offers(subj, comp_bundle)
     ext_links = _build_external_comp_links(subj["city"], subj["state"], subj["zip"], subj["lat"], subj["lon"])
+    contact_intel = get_owner_contact_intel(
+        owner_name=subj.get("owner", ""),
+        apn=subj.get("apn", ""),
+        county=subj.get("county", ""),
+        state=subj.get("state", ""),
+        address=subj.get("address", ""),
+        city=subj.get("city", ""),
+        zipcode=subj.get("zip", ""),
+        mailing_address=subj.get("mailing_address", ""),
+        is_absentee=bool(subj.get("is_absentee", False)),
+        offer_amount=float(pricing.get("seller_opening_offer") or 0.0),
+    )
 
     q_param = urllib.parse.quote(subj["apn"] if subj["apn"] != "N/A" else raw_query.strip(), safe="")
     if state in ("AR", "IL", "CO", "IN") and subj["county"] and subj["state"] != "MD":
@@ -770,6 +805,7 @@ def generate_comp_report(raw_query: str) -> Optional[Dict[str, Any]]:
         "subject": subj,
         "comps": comp_bundle,
         "pricing": pricing,
+        "contact": contact_intel,
         "external_links": ext_links,
         "share_links": share_links,
     }
@@ -832,6 +868,11 @@ def format_comp_telegram_html(report: Dict[str, Any]) -> str:
                 f"{idx}. <code>{esc(cp['address'][:28])}</code> — <b>${cp['price']:,.0f}</b> "
                 f"({cp['acres']:.2f} ac | {cp['distance_mi']:.2f} mi | {esc(cp['sale_date'])})"
             )
+
+    contact = report.get("contact")
+    if contact:
+        lines.append("")
+        lines.append(format_contact_section_telegram_html(contact))
 
     lines.extend([
         "",
@@ -1002,11 +1043,60 @@ def render_comp_report_html(report: Dict[str, Any], view: str = "investor") -> s
         </div>
         """
 
-    # Risk Flags (shown in investor & buyer transparency; softened in seller)
+    # Risk Flags & Owner Lead Contact Card — STRICTLY INTERNAL ONLY (view == "investor")!
+    # NEVER expose owner personal phones, emails, or skip-trace details on buyer or seller share links!
     flags_html = ""
     if s.get("risk_flags") and view == "investor":
         fl_items = "".join(f"<li>{esc(f)}</li>" for f in s["risk_flags"])
         flags_html = f"<div class='card warn-card'><h2>⚠️ Automated Underwriting Alerts</h2><ul class='clean-list'>{fl_items}</ul></div>"
+
+    contact_html = ""
+    ct = report.get("contact")
+    if ct and view == "investor":
+        ph_list = ct.get("phones") or []
+        em_list = ct.get("emails") or []
+        ph_display = (
+            "<br>".join(f"<strong>{esc(x['number'])}</strong> ({esc(x['type'])}{' — ⚠️ DNC' if x.get('dnc') else ''})" for x in ph_list)
+            if ph_list else
+            ("<em>No match returned ($0 billed)</em>" if ct.get("api_configured") else "<em>Set <code>TRACERFY_API_KEY</code> ($0.02/hit) in Render</em>")
+        )
+        em_display = (
+            "<br>".join(f"<code>{esc(e)}</code>" for e in em_list)
+            if em_list else "<em>None returned</em>"
+        )
+        lk = ct.get("lookup_links") or {}
+        lk_btns = []
+        label_map = [
+            ("sos_registry", "🏛 State SOS Registry"),
+            ("opencorporates", "🏢 OpenCorporates"),
+            ("google_entity", "🔎 Search LLC Officer"),
+            ("truepeoplesearch", "🔎 TruePeopleSearch"),
+            ("fastpeoplesearch", "🔎 FastPeopleSearch"),
+            ("whitepages", "🔎 Whitepages"),
+            ("reverse_mailing_tps", "📬 Reverse Mail Addr (TPS)"),
+            ("reverse_mailing_fps", "📬 Reverse Mail Addr (FPS)"),
+            ("google_person", "🌐 Google Owner"),
+        ]
+        for key, lbl in label_map:
+            if lk.get(key):
+                lk_btns.append(f"<a class='btn sec' href='{esc(lk[key])}' target='_blank' rel='noopener'>{lbl}</a>")
+        contact_html = f"""
+        <div class="card no-print" style="border-color:#10b981;">
+          <h2>📞 Owner &amp; Lead Contact Intelligence (Internal Only — Hidden on Buyer/Seller Links)</h2>
+          <div class="grid">
+            <div class="kv"><div class="k">Owner of Record</div><div class="v">{esc(ct['owner_clean'])}</div><div class="sub">{esc(ct['entity_type'])}{' • Absentee 🎯' if ct.get('is_absentee') else ''}</div></div>
+            <div class="kv"><div class="k">Tax Mailing Address</div><div class="v" style="font-size:.94rem">{esc(ct['mailing_address'])}</div><div class="sub">Direct mail destination</div></div>
+            <div class="kv hi-green"><div class="k">Phone Number(s)</div><div class="v" style="font-size:.94rem">{ph_display}</div><div class="sub">{esc(ct['provider'])}</div></div>
+            <div class="kv"><div class="k">Email Address(es)</div><div class="v" style="font-size:.92rem">{em_display}</div><div class="sub">Scrub DNC before calling/SMS</div></div>
+          </div>
+          <div class="banner" style="background:#07281f;border-color:#10b981;">
+            <strong>💬 Ready-to-Send Offer SMS / Email Draft:</strong><br>
+            <span id="smsDraft" style="font-size:.86rem">{esc(ct['sms_template'])}</span>
+            <button class="btn green" style="margin-left:8px;padding:4px 9px;font-size:.78rem" onclick="copyLink(document.getElementById('smsDraft').innerText, this)">📋 Copy Text</button>
+          </div>
+          <div class="share-bar">{''.join(lk_btns[:6])}</div>
+        </div>
+        """
 
     return f"""<!doctype html>
 <html lang="en">
@@ -1095,6 +1185,7 @@ function copyLink(url, btn) {{
     </div>
   </div>
 
+  {contact_html}
   {adj_html}
   {flags_html}
   {comps_table}
