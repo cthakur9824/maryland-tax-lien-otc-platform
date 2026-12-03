@@ -803,7 +803,7 @@ def format_bot_user_manual_html() -> str:
         "• <i>Bare APNs outside MD/AR/IL/CO:</i> Put the 2-letter state first (e.g. <code>/nc 1703688870</code>, <code>/nj 1111_3504_18</code>).\n\n"
 
         "🇺🇸 <b>1. BROWSE BY TAX SALE REGIME (50 STATES + DC | 3,143 COUNTIES)</b>\n"
-        "• <code>/states</code> — Master 50-state hub + 11 Free Live GIS states (825 co) + 12 Non-Disclosure states\n"
+        "• <code>/states</code> — Master 50-state hub + 12 Free Live GIS states (833 co / 169 CT towns) + 12 Non-Disclosure states\n"
         "• <code>/liens</code> — 🟢 <b>Tax Lien States (15 + DC):</b> FL, MD, IL, NJ, AZ, CO, IN, IA, WV, WY, etc.\n"
         "• <code>/deeds</code> — 🔵 <b>Pure Tax Deed States (18):</b> AR, NC, VA, WI, MN, CA, MI, NV, WA, etc.\n"
         "• <code>/redeemable</code> — 🟣 <b>Redeemable Deed States (8):</b> TX (25%/50%), GA (20%), TN (12%), DE, CT, etc.\n"
@@ -821,6 +821,7 @@ def format_bot_user_manual_html() -> str:
         "  3️⃣ <b>Seller Link (<code>&amp;view=seller</code>):</b> Clean cash offer brief — hides resale spread\n"
         "• <code>/comp save &lt;Address or APN&gt;</code> — Generates report &amp; saves to Obsidian Wiki\n"
         "<b>Copy-Paste Examples:</b>\n"
+        "• <code>/comp EWIN M:112 B:16 L:11</code> <i>(CT 169 Towns + Real Recorded Sales + SmartMLS M:B:L!)</i>\n"
         "• <code>/comp 100 Fayetteville St, Raleigh, NC 27601</code> <i>(NC OneMap + Comps)</i>\n"
         "• <code>/comp 125 W State St, Trenton, NJ 08608</code> <i>(NJGIN + Real Recorded Sales!)</i>\n"
         "• <code>/comp 218 Ferndale St N, Maplewood, MN 55119</code> <i>(MnGeo PRISM + Comps)</i>\n"

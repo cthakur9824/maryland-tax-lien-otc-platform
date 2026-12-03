@@ -1116,7 +1116,7 @@ def format_all_counties_overview_html():
         "   🟢 Live API: Cook, DuPage, Lake, Kane, Will, McHenry, Kendall, Peoria, Tazewell, Rock Island, St. Clair, Madison, McLean, LaSalle, Macon, DeKalb, Grundy, Adams, Boone, Henry, Vermilion, Whiteside",
         "🦀 <b>Maryland Statewide SDAT &amp; County OTC</b> (24 Jurisdictions)",
         "🇺🇸 <b>50-State / 3,143-County Nationwide Tax Sale Engine</b> (<code>/states</code>)",
-        "   ⚡ <b>7 Additional FREE Live Statewide GIS APIs:</b> <code>NC</code> (100 co), <code>WI</code> (72 co), <code>NJ</code> (21 co + Recorded Sales!), <code>MN</code> (87 co), <code>IN</code> (92 co), <code>WV</code> (55 co), <code>VA</code> (133 co)",
+        "   ⚡ <b>8 Additional FREE Live Statewide GIS APIs:</b> <code>CT</code> (169 towns + Sales + M:B:L!), <code>NC</code> (100 co), <code>WI</code> (72 co), <code>NJ</code> (21 co + Sales!), <code>MN</code> (87 co), <code>IN</code> (92 co), <code>WV</code> (55 co), <code>VA</code> (133 co)",
         "   📚 <b>Browse by Statutory Regime:</b> <code>/liens</code> (Tax Lien) | <code>/deeds</code> (Pure Tax Deed) | <code>/redeemable</code> (Redeemable Deed) | <code>/hybrid</code> (Hybrid) | <code>/state &lt;ST&gt;</code>",
         "",
         "💡 <b>How Intelligent Search Works:</b>",

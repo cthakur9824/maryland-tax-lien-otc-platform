@@ -766,7 +766,7 @@ def generate_comp_report(raw_query: str) -> Optional[Dict[str, Any]]:
         comp_bundle = _fetch_md_radius_comps(subj)
     elif state == "AR":
         comp_bundle = _fetch_ar_radius_comps(subj)
-    elif state in ("NC", "WI", "NJ", "MN"):
+    elif state in ("NC", "WI", "NJ", "MN", "CT"):
         comp_bundle = fetch_statewide_gis_comps(subj)
     else:
         comp_bundle = {

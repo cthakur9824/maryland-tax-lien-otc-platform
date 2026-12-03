@@ -152,9 +152,9 @@ US_STATES_50: Dict[str, Dict[str, Any]] = {
         "statutory_rate": "18% Annual (1.5%/month)",
         "redemption_period": "6 Months",
         "bidding_method": "Premium Bidding",
-        "platforms": "Municipal Tax Collector Auctions (cttaxsales.com / Pullman & Comley)",
-        "gis_tier": "nationwide_geocoder",
-        "key_notes": "Fast 6-month redemption at 1.5%/mo! Towns/cities run sales directly (not counties). Watch for municipal water/sewer & condo super-liens.",
+        "platforms": "Municipal Tax Collector Auctions (cttaxsales.com / Pullman & Comley) — ALL 169 Towns LIVE GIS!",
+        "gis_tier": "live_statewide_gis",
+        "key_notes": "ALL 169 Towns LIVE via 2026 CT GIS Office CAMA & Parcel Layer (real Sale_Price deed comps + SmartMLS M:B:L codes like EWIN M:112 B:16 L:11)! Fast 6-month redemption at 1.5%/mo. Watch municipal water/sewer & condo super-liens.",
         "quiet_title": "Tax Collector's Deed vests automatically after 6 months if unredeemed; Quiet Title clears title insurance.",
         "sos_url": "https://service.ct.gov/business/s/onlinebusinesssearch",
     },
@@ -733,7 +733,171 @@ STATEWIDE_GIS_ENDPOINTS = {
         "name": "Virginia VGIN Statewide Parcels (133 Counties & Cities)",
         "timeout": 12,
     },
+    "CT": {
+        "url": "https://services3.arcgis.com/3FL1kr7L4LvwA2Kb/arcgis/rest/services/Connecticut_CAMA_and_Parcel_Layer/FeatureServer/0/query",
+        "name": "Connecticut 2026 Statewide CAMA & Parcels (169 Towns w/ Recorded Sales)",
+        "timeout": 14,
+    },
 }
+
+# All 169 Connecticut Town_Name values (exact live CT GIS spelling incl. Deep_river & Greenwhich!)
+CT_TOWNS_169 = [
+    "Andover", "Ansonia", "Ashford", "Avon", "Barkhamsted", "Beacon Falls", "Berlin", "Bethany",
+    "Bethel", "Bethlehem", "Bloomfield", "Bolton", "Bozrah", "Branford", "Bridgeport", "Bridgewater",
+    "Bristol", "Brookfield", "Brooklyn", "Burlington", "Canaan", "Canterbury", "Canton", "Chaplin",
+    "Cheshire", "Chester", "Clinton", "Colchester", "Colebrook", "Columbia", "Cornwall", "Coventry",
+    "Cromwell", "Danbury", "Darien", "Deep_river", "Derby", "Durham", "East Granby", "East Haddam",
+    "East Hampton", "East Hartford", "East Haven", "East Lyme", "East Windsor", "Eastford", "Easton",
+    "Ellington", "Enfield", "Essex", "Fairfield", "Farmington", "Franklin", "Glastonbury", "Goshen",
+    "Granby", "Greenwhich", "Griswold", "Groton", "Guilford", "Haddam", "Hamden", "Hampton", "Hartford",
+    "Hartland", "Harwinton", "Hebron", "Kent", "Killingly", "Killingworth", "Lebanon", "Ledyard",
+    "Lisbon", "Litchfield", "Lyme", "Madison", "Manchester", "Mansfield", "Marlborough", "Meriden",
+    "Middlebury", "Middlefield", "Middletown", "Milford", "Monroe", "Montville", "Morris", "Naugatuck",
+    "New Britain", "New Canaan", "New Fairfield", "New Hartford", "New Haven", "New London",
+    "New Milford", "Newington", "Newtown", "Norfolk", "North Branford", "North Canaan", "North Haven",
+    "North Stonington", "Norwalk", "Norwich", "Old Lyme", "Old Saybrook", "Orange", "Oxford",
+    "Plainfield", "Plainville", "Plymouth", "Pomfret", "Portland", "Preston", "Prospect", "Putnam",
+    "Redding", "Ridgefield", "Rocky Hill", "Roxbury", "Salem", "Salisbury", "Scotland", "Seymour",
+    "Sharon", "Shelton", "Sherman", "Simsbury", "Somers", "South Windsor", "Southbury", "Southington",
+    "Sprague", "Stafford", "Stamford", "Sterling", "Stonington", "Stratford", "Suffield", "Thomaston",
+    "Thompson", "Tolland", "Torrington", "Trumbull", "Union", "Vernon", "Voluntown", "Wallingford",
+    "Warren", "Washington", "Waterbury", "Waterford", "Watertown", "West Hartford", "West Haven",
+    "Westbrook", "Weston", "Westport", "Wethersfield", "Willington", "Wilton", "Winchester", "Windham",
+    "Windsor", "Windsor Locks", "Wolcott", "Woodbridge", "Woodbury", "Woodstock",
+]
+
+CT_COUNTY_FIPS_MAP = {
+    "09001": "Fairfield",
+    "09003": "Hartford",
+    "09005": "Litchfield",
+    "09007": "Middlesex",
+    "09009": "New Haven",
+    "09011": "New London",
+    "09013": "Tolland",
+    "09015": "Windham",
+}
+
+# Build SmartMLS 4-letter + full-name alias table -> exact CT GIS Town_Name
+CT_TOWN_ALIASES: Dict[str, str] = {}
+for _tn in CT_TOWNS_169:
+    _disp = _tn.replace("_", " ")
+    CT_TOWN_ALIASES[_disp.upper()] = _tn
+    CT_TOWN_ALIASES[_disp.replace(" ", "").upper()] = _tn
+    if " " not in _disp and len(_disp) >= 4:
+        CT_TOWN_ALIASES.setdefault(_disp[:4].upper(), _tn)
+
+# Explicit SmartMLS / CAMA 4-letter codes (multi-word & disambiguated towns)
+CT_TOWN_ALIASES.update({
+    "DEEP RIVER": "Deep_river", "DRIV": "Deep_river", "DEEP": "Deep_river",
+    "GREENWICH": "Greenwhich", "GREE": "Greenwhich", "GRNW": "Greenwhich", "GREN": "Greenwhich",
+    "BFAL": "Beacon Falls", "BEAC": "Beacon Falls",
+    "EGRA": "East Granby", "EHAD": "East Haddam", "EHAM": "East Hampton",
+    "EHAR": "East Hartford", "EHAF": "East Hartford", "EHTF": "East Hartford",
+    "EHAV": "East Haven", "ELYM": "East Lyme", "EWIN": "East Windsor",
+    "ESFD": "Eastford", "ESTN": "Easton",
+    "NBRI": "New Britain", "NEWB": "New Britain",
+    "NCAN": "New Canaan", "NFAI": "New Fairfield", "NHAR": "New Hartford",
+    "NHAV": "New Haven", "NHVN": "New Haven",
+    "NLON": "New London", "NMIL": "New Milford", "NEWT": "Newtown", "NWGT": "Newington",
+    "NBRA": "North Branford", "NCNA": "North Canaan", "NOCA": "North Canaan",
+    "NOHA": "North Haven", "NHVN2": "North Haven", "NSTO": "North Stonington",
+    "OLYM": "Old Lyme", "OSAY": "Old Saybrook",
+    "RHIL": "Rocky Hill", "ROCK": "Rocky Hill",
+    "SWIN": "South Windsor", "SBUR": "Southbury", "STHN": "Southington", "SOUT": "Southington",
+    "WHAR": "West Hartford", "WHAF": "West Hartford", "WHTF": "West Hartford",
+    "WHAV": "West Haven", "WHVN": "West Haven",
+    "WBRK": "Westbrook", "WSTN": "Weston", "WSTP": "Westport", "WETH": "Wethersfield",
+    "WLOC": "Windsor Locks", "WINL": "Windsor Locks", "WLKS": "Windsor Locks",
+    "WIND": "Windsor", "WNDH": "Windham", "WINC": "Winchester", "WINSTED": "Winchester",
+    "BRIG": "Bridgeport", "BDPT": "Bridgeport", "BRID": "Bridgeport", "BRGW": "Bridgewater",
+    "BRIS": "Bristol", "BRKF": "Brookfield", "BKLY": "Brooklyn",
+    "NRWK": "Norwalk", "NORW": "Norwalk", "NRWC": "Norwich",
+    "WTBY": "Waterbury", "WATE": "Waterbury", "WTFD": "Waterford", "WTTN": "Watertown",
+    "MIDD": "Middletown", "MDBY": "Middlebury", "MDFL": "Middlefield",
+    "MDBR": "Middlebury", "PLFD": "Plainfield", "PLNV": "Plainville",
+    "STFD": "Stamford", "STAM": "Stamford", "STRT": "Stratford", "STRA": "Stratford",
+    "STON": "Stonington", "STAF": "Stafford", "SUFF": "Suffield",
+    "THOM": "Thomaston", "THMP": "Thompson", "TORR": "Torrington",
+    "WDBR": "Woodbridge", "WDBY": "Woodbury", "WDST": "Woodstock",
+    "KILL": "Killingly", "KLWT": "Killingworth",
+    "HART": "Hartford", "HTFD": "Hartford", "HRLD": "Hartland", "HARW": "Harwinton",
+    "MANC": "Manchester", "MANS": "Mansfield", "MARL": "Marlborough",
+    "WALL": "Wallingford", "WLFD": "Wallingford", "NAUG": "Naugatuck",
+    "GLAS": "Glastonbury", "ENFI": "Enfield", "SIMS": "Simsbury", "FARM": "Farmington",
+    "MERI": "Meriden", "MILF": "Milford", "DANB": "Danbury", "FAIR": "Fairfield",
+    "GROT": "Groton", "GUIL": "Guilford", "HAMD": "Hamden", "CHES": "Cheshire",
+    "SHEL": "Shelton", "TRUM": "Trumbull", "VERN": "Vernon", "BLOOM": "Bloomfield",
+})
+
+
+def parse_ct_mbl_query(raw_query: str) -> Optional[Dict[str, str]]:
+    """
+    Parse Connecticut SmartMLS / CAMA Map-Block-Lot formats into {town_sql, map, block, lot, unit}:
+      - 'EWIN M:112 B:16 L:11'
+      - 'East Windsor M:112 B:16 L:11'
+      - 'CT EWIN M:112 B:16 L:11'
+      - 'M:112 B:16 L:11 East Windsor'
+      - 'CT East Windsor 112-16-11' / 'East Windsor 112 16 011' (when CT/town present)
+      - 'EWIN 112-16-11'
+    """
+    q = str(raw_query or "").strip()
+    if not q:
+        return None
+    q_up = re.sub(r"\s+", " ", q.upper()).strip()
+    has_ct_prefix = bool(re.search(r"(?:^|\b)(?:CT|CONNECTICUT)(?:\b|$)", q_up))
+    q_work = re.sub(r"^(?:CT|CONNECTICUT)[\s,:-]+|[\s,]+(?:CT|CONNECTICUT)$", "", q_up).strip()
+
+    # Pattern 1: Explicit M:<map> [B:<block>] L:<lot> [U:<unit>] (SmartMLS / CT Vision CAMA)
+    m_mbl = re.search(
+        r"\bM(?:AP)?\s*[:#-]?\s*([A-Z0-9\.]+)"
+        r"(?:\s+B(?:L(?:OC)?K)?\s*[:#-]?\s*([A-Z0-9\.]+))?"
+        r"\s+L(?:OT)?\s*[:#-]?\s*([A-Z0-9\.-]+)"
+        r"(?:\s+U(?:NIT)?\s*[:#-]?\s*([A-Z0-9\.-]+))?",
+        q_work,
+    )
+    if m_mbl:
+        rem = (q_work[:m_mbl.start()] + " " + q_work[m_mbl.end():]).strip(" ,;-/")
+        rem_clean = re.sub(r"[^A-Z\s]", "", rem).strip()
+        town_sql = ""
+        if rem_clean:
+            if rem_clean in CT_TOWN_ALIASES:
+                town_sql = CT_TOWN_ALIASES[rem_clean]
+            else:
+                for alias in sorted(CT_TOWN_ALIASES.keys(), key=len, reverse=True):
+                    if len(alias) >= 4 and re.search(rf"\b{re.escape(alias)}\b", rem_clean):
+                        town_sql = CT_TOWN_ALIASES[alias]
+                        break
+        # Require either valid CT town alias OR explicit CT marker (avoid hijacking MD "MAP 12 PARCEL 4"!)
+        if town_sql or has_ct_prefix:
+            return {
+                "town_sql": town_sql,
+                "map": m_mbl.group(1).strip(),
+                "block": (m_mbl.group(2) or "").strip(),
+                "lot": m_mbl.group(3).strip(),
+                "unit": (m_mbl.group(4) or "").strip(),
+            }
+
+    # Pattern 2: "<CT Town / SmartMLS 4-letter code> <map>[-/ ]<block>[-/ ]<lot>"
+    for alias in sorted(CT_TOWN_ALIASES.keys(), key=len, reverse=True):
+        if len(alias) < 4:
+            continue
+        m_t = re.match(rf"^{re.escape(alias)}[\s,:-]+(\d{{1,4}})[\s\-/](\d{{1,4}}[A-Z]?)[\s\-/](\d{{1,4}}[A-Z]?)$", q_work)
+        if m_t:
+            # Avoid false hit on ambiguous non-CT 4-letter words unless CT prefix or full multi-word town or unmistakable code
+            ambig = {"KENT", "LIME", "LYME", "AVON", "BATH", "EAST", "WEST", "ROCK", "DEEP", "WARR", "WASH", "PORT", "UNIO", "SALE", "ORAN", "MIDD", "MADI", "MONR", "MORR", "BERL", "BRIS", "CLIN", "COLU", "DERB", "DURH", "ESSE", "FAIR", "FRAN", "HAMP", "HART", "HEBR", "LEBA", "LISB", "MANS", "MILF", "NORF", "OXFO", "PLYM", "PUTN", "SHAR", "STER", "STRA", "VERN", "WOOD"}
+            if has_ct_prefix or (alias not in ambig and (" " in alias or alias in ("EWIN", "SWIN", "NHAV", "NBRI", "EHAR", "EHAF", "WHAR", "WHAF", "NLON", "NMIL", "NCAN", "NFAI", "NHAR", "NBRA", "NSTO", "EHAV", "EGRA", "EHAD", "EHAM", "ELYM", "WHAV", "WLOC", "WINL", "OLYM", "OSAY", "BFAL", "DRIV", "RHIL", "WTBY", "NRWK", "NRWC", "STAM", "WETH", "GLAS"))):
+                return {
+                    "town_sql": CT_TOWN_ALIASES[alias],
+                    "map": m_t.group(1),
+                    "block": m_t.group(2),
+                    "lot": m_t.group(3),
+                    "unit": "",
+                }
+    return None
+
+
+def is_ct_mbl_pattern(raw_query: str) -> bool:
+    return parse_ct_mbl_query(raw_query) is not None
 
 FEMA_NFHL_URL = "https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28/query"
 USFWS_NWI_URL = "https://fwspublicservices.wim.usgs.gov/wetlandsmapservice/rest/services/Wetlands/MapServer/0/query"
@@ -766,6 +930,10 @@ def detect_us_state_from_query(raw_query: str) -> Optional[str]:
     q = str(raw_query or "").strip()
     if not q:
         return None
+
+    # 0. Connecticut SmartMLS / CAMA Map-Block-Lot IDs (e.g. "EWIN M:112 B:16 L:11")
+    if is_ct_mbl_pattern(q):
+        return "CT"
 
     # 1. Explicit full state names (longest first, e.g. 'North Carolina', 'West Virginia', 'New Jersey')
     full_names = sorted(
@@ -1265,6 +1433,47 @@ def _parse_arcgis_feature_for_state(state_code: str, feat: Dict[str, Any], geo_f
         rec["parcel"] = str(a.get("PARCELID") or a.get("VGIN_QPID") or "N/A").strip()
         rec["state_parcel_id"] = str(a.get("VGIN_QPID") or "").strip()
 
+    elif state_code == "CT":
+        raw_town = str(a.get("Town_Name") or a.get("Property_City") or rec["city"] or "").strip()
+        disp_town = "Deep River" if raw_town.lower() == "deep_river" else ("Greenwich" if raw_town.lower() == "greenwhich" else raw_town.title())
+        fips_str = str(a.get("FIPS") or "").strip()
+        ct_county = CT_COUNTY_FIPS_MAP.get(fips_str[:5], disp_town or rec["county"])
+        rec["county"] = ct_county
+        rec["city"] = disp_town or str(a.get("Property_City") or rec["city"]).title()
+        rec["parcel"] = str(a.get("Parcel_ID") or a.get("CAMA_Link") or "N/A").strip()
+        rec["state_parcel_id"] = str(a.get("CAMA_Link") or a.get("Link") or "").strip()
+        loc_raw = re.sub(r"\s+", " ", str(a.get("Location") or a.get("Location_1") or rec["situs_address"] or "Vacant Parcel")).strip()
+        rec["situs_address"] = loc_raw or "Vacant Parcel"
+        rec["zip"] = str(a.get("ZIP_CODE") or a.get("Property_Zip") or rec["zip"] or "").strip()[:10]
+        o1 = str(a.get("Owner") or "").strip()
+        o2 = str(a.get("Co_Owner") or "").strip()
+        rec["owner"] = f"{o1} / {o2}".strip(" /") if (o1 or o2) else "See Town Assessor"
+        m_st_zip = f"{str(a.get('Mailing_State') or '').strip()} {str(a.get('Mailing_Zip') or '').strip()}".strip()
+        m_parts = [p for p in [str(a.get("Mailing_Address") or "").strip(), str(a.get("Mailing_City") or "").strip(), m_st_zip] if p and p.lower() != "none"]
+        rec["mailing_address"] = ", ".join(m_parts) or "See Town Assessor"
+        ass_tot = _safe_float(a.get("Assessed_Total"))
+        ass_lnd = _safe_float(a.get("Assessed_Land"))
+        ass_bld = _safe_float(a.get("Assessed_Building"))
+        app_lnd = _safe_float(a.get("Appraised_Land"))
+        app_bld = _safe_float(a.get("Appraised_Building")) + _safe_float(a.get("Appraised_Outbuilding"))
+        # CT statutory assessment ratio is 70% of Fair Market Value when Appraised fields are blank
+        rec["land_val"] = app_lnd if app_lnd > 0 else (round(ass_lnd / 0.7, 0) if ass_lnd > 0 else 0.0)
+        rec["imp_val"] = app_bld if app_bld > 0 else (round(ass_bld / 0.7, 0) if ass_bld > 0 else 0.0)
+        rec["assessed_val"] = ass_tot
+        rec["actual_val"] = (app_lnd + app_bld) if (app_lnd + app_bld) > 0 else (round(ass_tot / 0.7, 0) if ass_tot > 0 else 0.0)
+        rec["acres"] = round(_safe_float(a.get("Land_Acres")) or poly_ac, 3)
+        z_str = str(a.get("Zone") or "").strip()
+        u_str = str(a.get("State_Use_Description") or "").strip()
+        rec["prop_type"] = " — ".join(p for p in [f"Zone {z_str}" if z_str else "", u_str] if p) or "Real Property"
+        ayb = _safe_float(a.get("AYB")) or _safe_float(a.get("EYB"))
+        rec["year_built"] = str(int(ayb)) if ayb > 1650 else ""
+        rec["sale_price"] = _safe_float(a.get("Sale_Price"))
+        sd_raw = str(a.get("Sale_Date") or "").strip()
+        m_sd = re.match(r"^(\d{2})-(\d{2})-(\d{4})", sd_raw)
+        rec["sale_date"] = f"{m_sd.group(3)}-{m_sd.group(1)}-{m_sd.group(2)}" if m_sd else sd_raw[:10]
+        pbp = str(a.get("Prior_Book_Page") or "").strip()
+        rec["legal"] = f"Town: {disp_town} | MBL: {rec['parcel']} | CAMA: {rec['state_parcel_id'] or 'N/A'}" + (f" | Deed Book/Pg: {pbp}" if pbp else "")
+
     # Clean duplicate "County" suffix (e.g. IndianaMap returns "Marion County")
     rec["county"] = re.sub(r"\s+(County|Parish|Borough)$", "", str(rec["county"] or "County").strip(), flags=re.I).strip() or "County"
 
@@ -1365,11 +1574,77 @@ def query_statewide_gis_by_point(state_code: str, lat: float, lon: float, geo_fa
     return None
 
 
+def query_ct_cama_mbl(mbl: Dict[str, str]) -> Optional[Dict[str, Any]]:
+    """Query official 2026 Connecticut 169-town CAMA & Parcel API by Town + Map/Block/Lot."""
+    cfg = STATEWIDE_GIS_ENDPOINTS["CT"]
+    town_sql = (mbl.get("town_sql") or "").replace("'", "").strip()
+    mp = (mbl.get("map") or "").replace("'", "").strip().upper()
+    bk = (mbl.get("block") or "").replace("'", "").strip().upper()
+    lt = (mbl.get("lot") or "").replace("'", "").strip().upper()
+    if not (mp and lt):
+        return None
+
+    mp_s = mp.lstrip("0") or mp
+    bk_s = (bk.lstrip("0") or bk) if bk else ""
+    lt_s = lt.lstrip("0") or lt
+    town_clause = f"UPPER(Town_Name) = '{town_sql.upper()}' AND " if town_sql else ""
+
+    if bk_s:
+        like_pat = f"%{mp_s}%{bk_s}%{lt_s}%"
+        target_nums = [int(x) for x in (mp_s, bk_s, lt_s) if x.isdigit()]
+    else:
+        like_pat = f"%{mp_s}%{lt_s}%"
+        target_nums = [int(x) for x in (mp_s, lt_s) if x.isdigit()]
+
+    where_candidates = [
+        f"{town_clause}UPPER(Parcel_ID) LIKE '{like_pat}'",
+        f"{town_clause}UPPER(CAMA_Link) LIKE '{like_pat}'",
+    ]
+    for wc in where_candidates:
+        try:
+            r = requests.get(
+                cfg["url"],
+                params={
+                    "where": wc,
+                    "outFields": "*",
+                    "returnGeometry": "true",
+                    "outSR": "4326",
+                    "resultRecordCount": 20,
+                    "f": "json",
+                },
+                timeout=cfg["timeout"],
+            )
+            feats = r.json().get("features") or []
+            if not feats:
+                continue
+
+            def _score_ct(ft):
+                pid = str((ft.get("attributes") or {}).get("Parcel_ID") or "").strip().upper()
+                nums = [int(x) for x in re.findall(r"\d+", pid)]
+                if target_nums and nums == target_nums:
+                    return 0
+                if target_nums and len(nums) >= len(target_nums) and nums[:len(target_nums)] == target_nums:
+                    return 1
+                return 2 + abs(len(pid) - len(like_pat))
+
+            feats.sort(key=_score_ct)
+            return _parse_arcgis_feature_for_state("CT", feats[0])
+        except Exception:
+            continue
+    return None
+
+
 def query_statewide_gis_by_apn_or_text(state_code: str, token: str) -> Optional[Dict[str, Any]]:
-    """Direct APN or street-address query on the 7 verified statewide parcel GIS layers."""
+    """Direct APN, CT Map/Block/Lot, or street-address query on the 8 verified statewide parcel GIS layers."""
     cfg = STATEWIDE_GIS_ENDPOINTS.get(state_code)
     if not cfg or not token:
         return None
+    if state_code == "CT":
+        mbl = parse_ct_mbl_query(token)
+        if mbl:
+            hit = query_ct_cama_mbl(mbl)
+            if hit:
+                return hit
     clean = token.replace("'", "").strip().upper()
     if not clean:
         return None
@@ -1389,6 +1664,8 @@ def query_statewide_gis_by_apn_or_text(state_code: str, token: str) -> Optional[
         where_clauses = [f"UPPER(CleanParcelID) = '{clean}'", f"UPPER(GISPID) = '{clean}'", f"UPPER(FullPhysicalAddress) LIKE '{clean[:24]}%'"]
     elif state_code == "VA":
         where_clauses = [f"UPPER(PARCELID) = '{clean}'", f"UPPER(VGIN_QPID) = '{clean}'"]
+    elif state_code == "CT":
+        where_clauses = [f"UPPER(Parcel_ID) = '{clean}'", f"UPPER(CAMA_Link) = '{clean}'", f"UPPER(Location) LIKE '{clean[:24]}%'"]
 
     for wc in where_clauses:
         try:
@@ -1423,7 +1700,7 @@ def fetch_statewide_gis_comps(subj: Dict[str, Any]) -> Dict[str, Any]:
     lat = float(subj.get("lat") or 0.0)
     lon = float(subj.get("lon") or 0.0)
     cfg = STATEWIDE_GIS_ENDPOINTS.get(st)
-    if not cfg or st not in ("NC", "WI", "NJ", "MN"):
+    if not cfg or st not in ("NC", "WI", "NJ", "MN", "CT"):
         return {
             "sold_comps": [],
             "assessed_comps": [],
@@ -1434,6 +1711,28 @@ def fetch_statewide_gis_comps(subj: Dict[str, Any]) -> Dict[str, Any]:
 
     subj_apn = str(subj.get("apn") or "").upper()
     is_vacant = bool(subj.get("is_vacant", True))
+    subj_ac = float(subj.get("acres") or 0.0)
+    subj_val = float(subj.get("county_val") or 0.0)
+    subj_zone_up = str(subj.get("zoning") or "").upper()
+    subj_is_res = bool(re.search(r"\bRES\b|\bRESIDENTIAL\b|\bZONE\s+R[\-\d]|\bR[\-\d]\b|\b100\b", subj_zone_up)) and not any(k in subj_zone_up for k in ("COMM", "IND", "EXEMPT", "RETAIL", "OFFICE", "WAREHOUSE"))
+    comm_ind_tokens = ("COMM", "IND ", "INDUSTRIAL", "BUSINESS", "RETAIL", "OFFICE", "WAREHOUSE", "EXEMPT", "MUNICIPAL", "ZONE B-", "ZONE M-", "ZONE I-", "ZONE C-", "CLASS 4A", "CLASS 4B", "CLASS 15")
+
+    def _is_compatible_comp(comp_ac: float, comp_zone: str, comp_price: float, comp_val: float) -> bool:
+        cz = str(comp_zone or "").upper()
+        if subj_is_res and any(tok in cz for tok in comm_ind_tokens):
+            return False
+        if subj_ac > 0 and comp_ac > 0:
+            lo_ac = max(0.02, subj_ac * 0.22)
+            hi_ac = max(2.0, subj_ac * 4.5)
+            if comp_ac < lo_ac or comp_ac > hi_ac:
+                return False
+        if subj_val >= 5000 and comp_price > 0:
+            if comp_price > subj_val * 5.0 or comp_price < subj_val * 0.15:
+                return False
+        if comp_val >= 5000 and comp_price > comp_val * 4.5:
+            return False
+        return True
+
     sold_comps: List[Dict[str, Any]] = []
     assessed_comps: List[Dict[str, Any]] = []
     nearby_homes: List[Dict[str, Any]] = []
@@ -1494,6 +1793,7 @@ def fetch_statewide_gis_comps(subj: Dict[str, Any]) -> Dict[str, Any]:
         "NC": "parno,siteadd,scity,cntyname,gisacres,landval,improvval,parval,parusedesc",
         "WI": "PARCELID,SITEADRESS,PLACENAME,CONAME,GISACRES,LNDVALUE,IMPVALUE,ESTFMKVALUE,CNTASSDVALUE,PROPCLASS,LATITUDE,LONGITUDE",
         "NJ": "PAMS_PIN,PROP_LOC,MUN_NAME,COUNTY,CALC_ACRE,LAND_VAL,IMPRVT_VAL,NET_VALUE,SALE_PRICE,DEED_DATE,PROP_CLASS,PROP_USE",
+        "CT": "Parcel_ID,Location,Town_Name,Property_City,FIPS,Land_Acres,Appraised_Land,Appraised_Building,Appraised_Outbuilding,Assessed_Total,Assessed_Land,Assessed_Building,Sale_Price,Sale_Date,Zone,State_Use_Description",
     }
 
     for dist_m, dist_mi in [(650, 0.4), (1609, 1.0)]:
@@ -1542,22 +1842,23 @@ def fetch_statewide_gis_comps(subj: Dict[str, Any]) -> Dict[str, Any]:
                         "distance_mi": dist,
                     })
 
-                if st == "NJ" and sp >= 5000:
+                if st in ("NJ", "CT") and sp >= 5000:
                     if is_vacant and imp > 25000:
-                        continue
-                    sold_comps.append({
-                        "apn": apn,
-                        "address": p["situs_address"],
-                        "city": p["city"] or subj.get("city", ""),
-                        "acres": ac,
-                        "price": sp,
-                        "price_per_acre": round(sp / ac, 0) if ac > 0 else 0.0,
-                        "sale_date": p["sale_date"] or "Recorded",
-                        "county_val": tot,
-                        "zoning": p["prop_type"],
-                        "distance_mi": dist,
-                        "comp_type": "NJGIN Recorded Deed Sale",
-                    })
+                        pass
+                    elif _is_compatible_comp(ac, p["prop_type"], sp, tot):
+                        sold_comps.append({
+                            "apn": apn,
+                            "address": p["situs_address"],
+                            "city": p["city"] or subj.get("city", ""),
+                            "acres": ac,
+                            "price": sp,
+                            "price_per_acre": round(sp / ac, 0) if ac > 0 else 0.0,
+                            "sale_date": p["sale_date"] or "Recorded",
+                            "county_val": tot,
+                            "zoning": p["prop_type"],
+                            "distance_mi": dist,
+                            "comp_type": "NJGIN Recorded Deed Sale" if st == "NJ" else "CT CAMA Recorded Deed Sale",
+                        })
 
                 if tot >= 1500:
                     if is_vacant and imp > 5000:
@@ -1565,6 +1866,8 @@ def fetch_statewide_gis_comps(subj: Dict[str, Any]) -> Dict[str, Any]:
                     if (not is_vacant) and imp < 15000:
                         continue
                     val_basis = (lnd if (is_vacant and lnd > 0) else tot)
+                    if not _is_compatible_comp(ac, p["prop_type"], val_basis, tot):
+                        continue
                     assessed_comps.append({
                         "apn": apn,
                         "address": p["situs_address"],
@@ -1583,6 +1886,55 @@ def fetch_statewide_gis_comps(subj: Dict[str, Any]) -> Dict[str, Any]:
                 break
         except Exception:
             continue
+
+    # Same-town apples-to-apples SQL boost for CT vacant residential lots when immediate radius is mixed-zoning
+    if st == "CT" and is_vacant and len(sold_comps) < 3:
+        town_q = str(subj.get("city") or "").strip().replace("'", "")
+        town_sql = CT_TOWN_ALIASES.get(town_q.upper(), town_q)
+        if town_sql:
+            try:
+                use_filter = "UPPER(State_Use_Description) LIKE '%RES%VAC%'" if subj_is_res else "Assessed_Building = 0"
+                w_ct = f"UPPER(Town_Name) = '{town_sql.upper()}' AND {use_filter} AND Sale_Price >= 5000"
+                r_ct = requests.get(
+                    cfg["url"],
+                    params={
+                        "where": w_ct,
+                        "outFields": compact_fields["CT"],
+                        "returnGeometry": "true",
+                        "maxAllowableOffset": 0.0003,
+                        "outSR": "4326",
+                        "resultRecordCount": 30,
+                        "f": "json",
+                    },
+                    timeout=10,
+                )
+                seen_s = {x["apn"] for x in sold_comps}
+                for ft in (r_ct.json().get("features") or []):
+                    p = _parse_arcgis_feature_for_state("CT", ft)
+                    apn = p["parcel"].upper()
+                    if not apn or apn == subj_apn or apn in seen_s or p["imp_val"] > 25000:
+                        continue
+                    if not _is_compatible_comp(p["acres"], p["prop_type"], p["sale_price"], p["actual_val"]):
+                        continue
+                    seen_s.add(apn)
+                    dist = _haversine_miles(lat, lon, p["lat"], p["lon"])
+                    sold_comps.append({
+                        "apn": apn,
+                        "address": p["situs_address"],
+                        "city": p["city"],
+                        "acres": p["acres"],
+                        "price": p["sale_price"],
+                        "price_per_acre": round(p["sale_price"] / p["acres"], 0) if p["acres"] > 0 else 0.0,
+                        "sale_date": p["sale_date"] or "Recorded",
+                        "county_val": p["actual_val"],
+                        "zoning": p["prop_type"],
+                        "distance_mi": dist,
+                        "comp_type": "CT Same-Town Vacant Deed Sale",
+                    })
+                if sold_comps:
+                    used_mi = max(used_mi, max((x["distance_mi"] for x in sold_comps[:8]), default=used_mi))
+            except Exception:
+                pass
 
     sold_comps.sort(key=lambda x: x["distance_mi"])
     assessed_comps.sort(key=lambda x: x["distance_mi"])
@@ -1687,9 +2039,15 @@ def search_nationwide_property(raw_query: str, state_override: Optional[str] = N
     rec: Optional[Dict[str, Any]] = None
     geo: Optional[Dict[str, Any]] = None
 
+    # A0. Connecticut SmartMLS / CAMA Map-Block-Lot fast path (e.g. "EWIN M:112 B:16 L:11")
+    ct_mbl = parse_ct_mbl_query(q if st_code != "CT" else f"CT {cleaned_token}")
+    if ct_mbl:
+        st_code = "CT"
+        rec = query_ct_cama_mbl(ct_mbl)
+
     # A. If query looks like a pure APN/PIN (mostly digits/dashes, no street words) and state has live GIS -> direct attribute lookup first!
-    looks_like_apn = bool(re.match(r"^[A-Z0-9\-\.\s/]{5,28}$", cleaned_token, re.I) and sum(c.isdigit() for c in cleaned_token) >= 5 and not re.search(r"\b(st|street|ave|rd|road|dr|drive|ln|lane|blvd|ct|way|pl|cir|hwy)\b", cleaned_token, re.I))
-    if st_code in STATEWIDE_GIS_ENDPOINTS and looks_like_apn:
+    looks_like_apn = bool(re.match(r"^[A-Z0-9\-\.\s/:]{5,30}$", cleaned_token, re.I) and sum(c.isdigit() for c in cleaned_token) >= 5 and not re.search(r"\b(st|street|ave|rd|road|dr|drive|ln|lane|blvd|ct|way|pl|cir|hwy)\b", cleaned_token, re.I))
+    if not rec and st_code in STATEWIDE_GIS_ENDPOINTS and looks_like_apn:
         rec = query_statewide_gis_by_apn_or_text(st_code, cleaned_token)
 
     # B. Geocode via Universal 3,143-County U.S. Census Geocoder (+ Nominatim fallback)
