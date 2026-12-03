@@ -56,6 +56,11 @@ from arkansas_parcel_engine import (
     format_arkansas_county_card_html,
     format_arkansas_overview_html,
 )
+from comp_report_engine import (
+    generate_comp_report,
+    format_comp_telegram_html,
+    save_comp_report_to_obsidian,
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -718,9 +723,9 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                 BOT_TOKEN,
                 DEFAULT_CHAT_ID,
                 "🚀 <b>Multi-State Real Estate &amp; Tax Lien Intelligence Bot Online!</b>\n"
-                "• <b>Active Jurisdictions:</b> 💎 <b>Arkansas 75 Counties</b> (<code>/ar</code>, <code>/sharp</code>, <code>/vanburen</code>, <code>/jefferson</code>, <code>/phillips</code>, <code>/mississippi</code>...) | 🌽 <b>Illinois 31 Counties</b> (<code>/il</code>, <code>/cook</code>, <code>/dupage</code>...) | 🏔️ <b>Colorado</b> (<code>/conejos</code>, <code>/gilpin</code>, <code>/gunnison</code>) | 🏛️ <b>Indiana</b> (<code>/fulton</code>) | 🦀 <b>Maryland SDAT &amp; OTC</b>\n"
-                "• <b>Instant Parcel Routing:</b> Send any AR APN (<code>930-22597-000</code>, <code>888-00040-000</code>, <code>4400-08110-0000</code>), IL PIN (<code>33-31-402-022-0000</code>), CO ID (<code>R017432</code>), or MD address/APN!\n"
-                "• Send <code>/ar</code> for all 75 Arkansas counties, <code>/il</code> for Illinois, or <code>/counties</code> for all active databases."
+                "• <b>Active Jurisdictions:</b> 💎 <b>Arkansas 75 Counties</b> (<code>/ar</code>) | 🌽 <b>Illinois 31 Counties</b> (<code>/il</code>) | 🏔️ <b>Colorado</b> (<code>/conejos</code>, <code>/gilpin</code>, <code>/gunnison</code>) | 🏛️ <b>Indiana</b> (<code>/fulton</code>) | 🦀 <b>Maryland SDAT &amp; OTC</b>\n"
+                "• <b>NEW — Shareable Comp &amp; Offer Generator:</b> Send <code>/comp &lt;Address or APN&gt;</code> (e.g. <code>/comp 930-22597-000</code> or <code>/comp 3809 Chestnut Grove Rd</code>) for live GIS comps, Seller MAO, Buyer Price &amp; shareable Buyer/Seller links!\n"
+                "• Send <code>/ar</code>, <code>/il</code>, or <code>/counties</code> for all active databases."
             )
         except Exception as e:
             print(f"Startup notification notice: {e}")
@@ -823,6 +828,9 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                     help_txt = (
                         "🏛 *MULTI-STATE REAL ESTATE & TAX LIEN INTELLIGENCE BOT*\n\n"
                         "Send me any Parcel ID directly — **Arkansas APN** (`930-22597-000`, `888-00040-000`, `4400-08110-0000`), **Illinois PIN** (`33-31-402-022-0000`, `06-15-117-021`), **Colorado** (`R017432`, `R074851`), **Indiana** (`25-12-19-200-001.012-004`), or **Maryland** address/APN!\n\n"
+                        "*Automated Comp Report & Shareable Link Generator:*\n"
+                        "• `/comp <Address or APN>` - 📊 *Live Free GIS Comps, FEMA/NWI Adjustments, Seller MAO, Buyer Wholesale Price & Shareable Buyer/Seller Web Links!*\n"
+                        "• `/comp save <Address or APN>` - 💾 *Generate Comp Report AND save directly to Obsidian Wiki*\n\n"
                         "*Arkansas 75-County Live GIS, COSL & Trap Detector Commands:*\n"
                         "• `/ar` or `/arkansas` - 💎 *View Arkansas 75-County Statewide Live GIS, FEMA/NWI & Auto Trap Detector*\n"
                         "• `/<county> [APN or Street]` - 💎 *Query AR Counties live (e.g. `/sharp 888-00040-000`, `/vanburen 4400-08110-0000`, `/jefferson 930-22597-000`, `/phillips 703-03891-000`, `/mississippi 305-04011-000`, `/benton`, `/garland`, `/cleburne`, `/izard`)*\n\n"
@@ -852,6 +860,53 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
 
                 elif cmd == "/counties":
                     send_telegram_message(BOT_TOKEN, chat_id, format_all_counties_overview_html())
+
+                elif cmd in ["/comp", "/comps"]:
+                    if not args:
+                        send_telegram_message(
+                            BOT_TOKEN,
+                            chat_id,
+                            "📊 <b>AUTOMATED COMP &amp; OFFER REPORT GENERATOR</b>\n"
+                            "━━━━━━━━━━━━━━━━━━━━\n"
+                            "Generate live GIS comps, Seller Offer MAO, Buyer Wholesale/CFD pricing, and clean <b>Shareable Buyer &amp; Seller Web Links</b>!\n\n"
+                            "<b>Examples:</b>\n"
+                            "• <code>/comp 3809 Chestnut Grove Rd, Keedysville MD</code>\n"
+                            "• <code>/comp 930-22597-000</code> (Pine Bluff, AR)\n"
+                            "• <code>/comp 888-00040-000</code> (Sharp Co, AR)\n"
+                            "• <code>/comp 4400-08110-0000</code> (Fairfield Bay, AR)\n"
+                            "• <code>/comp save 930-22597-000</code> (Saves report to Obsidian Wiki!)"
+                        )
+                    else:
+                        save_flag = False
+                        comp_q = args
+                        if comp_q.lower().startswith("save "):
+                            save_flag = True
+                            comp_q = comp_q[5:].strip()
+                        send_telegram_message(
+                            BOT_TOKEN,
+                            chat_id,
+                            f"📊 <i>Generating live GIS Comp &amp; Offer Report for:</i> <code>{comp_q}</code>..."
+                        )
+                        rep = generate_comp_report(comp_q)
+                        if not rep:
+                            send_telegram_message(
+                                BOT_TOKEN,
+                                chat_id,
+                                f"❌ Could not locate parcel <code>{comp_q}</code> for comp report.\n"
+                                f"• <i>Try an exact APN (AR/IL/CO/MD) or full Maryland street address.</i>"
+                            )
+                        else:
+                            send_telegram_message(BOT_TOKEN, chat_id, format_comp_telegram_html(rep))
+                            if save_flag:
+                                try:
+                                    saved_fp = save_comp_report_to_obsidian(rep)
+                                    send_telegram_message(
+                                        BOT_TOKEN,
+                                        chat_id,
+                                        f"💾 <b>Comp Report Saved to Obsidian!</b>\n• File: <code>{os.path.basename(saved_fp)}</code>"
+                                    )
+                                except Exception as se:
+                                    send_telegram_message(BOT_TOKEN, chat_id, f"⚠️ Report generated, but could not save locally: {se}")
 
                 elif cmd in ["/ar", "/arkansas"]:
                     if not args:

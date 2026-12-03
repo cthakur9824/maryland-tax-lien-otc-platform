@@ -26,6 +26,7 @@ from multi_state_parcel_engine import (
 )
 from illinois_parcel_engine import IL_COUNTIES_31
 from arkansas_parcel_engine import AR_COUNTIES_75
+from comp_report_engine import generate_comp_report, render_comp_report_html
 from otc_manager import (
     import_otc_file,
     sync_all_county_websites,
@@ -766,6 +767,50 @@ class LivePlatformHandler(BaseHTTPRequestHandler):
             self._send_json({"state": "AR", "total_counties": len(out), "live_api_count": len(out), "counties": out})
             return
 
+        if path == "/comp":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = (qs.get("q") or [""])[0].strip()
+            view = (qs.get("view") or ["investor"])[0].strip().lower()
+            if not q:
+                self._send_json({"error": "Missing query parameter q (e.g. /comp?q=930-22597-000&view=buyer)"}, 400)
+                return
+            report = generate_comp_report(q)
+            if not report:
+                not_found = (
+                    "<!doctype html><html><head><meta charset='utf-8'>"
+                    "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+                    "<title>Comp Report Not Found</title></head><body style='font-family:system-ui;padding:24px;background:#0f172a;color:#e2e8f0'>"
+                    f"<h2>Parcel Not Found for Comp Report: {html.escape(q)}</h2>"
+                    "<p>Try an Arkansas APN (e.g. <code>930-22597-000</code>), Maryland Address/Account ID, Illinois PIN, or Colorado Parcel ID.</p>"
+                    "<p><a href='/' style='color:#38bdf8'>Back to Dashboard</a></p></body></html>"
+                ).encode("utf-8")
+                self.send_response(404)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(not_found)))
+                self.end_headers()
+                self.wfile.write(not_found)
+                return
+            body = render_comp_report_html(report, view=view).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if path == "/api/comp":
+            qs = urllib.parse.parse_qs(parsed.query)
+            q = (qs.get("q") or [""])[0].strip()
+            if not q:
+                self._send_json({"error": "Missing query parameter q"}, 400)
+                return
+            report = generate_comp_report(q)
+            if not report:
+                self._send_json({"status": "not_found", "query": q}, 404)
+                return
+            self._send_json({"status": "ok", "report": report})
+            return
+
         if path == "/parcel":
             qs = urllib.parse.parse_qs(parsed.query)
             q = (qs.get("q") or [""])[0].strip()
@@ -942,9 +987,12 @@ def render_parcel_dossier_html(prop: dict, tax_res: dict, title_res: dict) -> st
     ) or "N/A"
     legal_line = " | ".join(p for p in [legal.get("legal1"), legal.get("legal2"), legal.get("legal3")] if p) or "N/A"
     gmaps = prop.get("google_maps_url") or ""
+    q_comp_md = urllib.parse.quote(acct if acct != "N/A" else addr, safe="")
     gmaps_btn = (
-        f"<a class='btn' href='{esc(gmaps)}' target='_blank' rel='noopener'>Google Maps</a>"
-        if gmaps else ""
+        f"<a class='btn' style='background:#059669' href='/comp?q={q_comp_md}'>📊 Comp &amp; Offer Report</a>"
+        f"<a class='btn sec' href='/comp?q={q_comp_md}&amp;view=buyer'>🤝 Buyer Share Link</a>"
+        f"<a class='btn sec' href='/comp?q={q_comp_md}&amp;view=seller'>📩 Seller Offer Link</a>"
+        + (f"<a class='btn' href='{esc(gmaps)}' target='_blank' rel='noopener'>Google Maps</a>" if gmaps else "")
     )
 
     return f"""<!doctype html>
@@ -1069,6 +1117,10 @@ def render_multistate_parcel_dossier_html(d: dict) -> str:
         stat_banner = f"<strong>{esc(state)} STATUTORY PROFILE:</strong> Grade <strong>{esc(grade)}</strong> — {esc(decision)}"
 
     btns = []
+    q_comp = urllib.parse.quote(pin if pin != "N/A" else situs, safe="")
+    btns.append(f"<a class='btn' style='background:#059669' href='/comp?q={q_comp}'>📊 Comp &amp; Offer Report</a>")
+    btns.append(f"<a class='btn sec' href='/comp?q={q_comp}&amp;view=buyer'>🤝 Buyer Share Link</a>")
+    btns.append(f"<a class='btn sec' href='/comp?q={q_comp}&amp;view=seller'>📩 Seller Offer Link</a>")
     if d.get("assessor_link"):
         btns.append(f"<a class='btn' href='{esc(d['assessor_link'])}' target='_blank' rel='noopener'>Assessor / Property Card</a>")
     if d.get("treasurer_link"):
