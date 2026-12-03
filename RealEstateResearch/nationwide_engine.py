@@ -1,0 +1,1994 @@
+"""
+50-State Nationwide Real Estate & Tax Sale Intelligence Engine
+Covers ALL 50 U.S. States + DC (3,143 Counties) categorized cleanly into the 4 Statutory Tax Sale Regimes:
+  1. Tax Lien States       (/liens)      - 15 States + DC
+  2. Pure Tax Deed States  (/deeds)      - 18 States
+  3. Redeemable Deed States (/redeemable) - 8 States
+  4. Hybrid States         (/hybrid)     - 9 States
+
+Live Free Data Layers (Zero API Key Required):
+  - 7 New Verified Live Statewide Parcel GIS APIs:
+      * NC OneMap (100 counties - owner, mailing, values, acres, comps)
+      * WI Statewide Parcels DB (72 counties - owner, mailing, est. FMV, acres, comps)
+      * NJ NJGIN Cadastral (21 counties - owner, mailing, REAL SALE_PRICE, LAST_YR_TX, comps!)
+      * MN MnGeo PRISM (87 counties - EMV land/bldg/total, use class, acres, comps)
+      * IN IndianaMap (92 counties - state parcel ID, address, class, polygon)
+      * WV Parcels (55 counties - owner, mailing, legal, acres, polygon)
+      * VA VGIN Parcels (133 counties/cities - APN, locality, polygon acres)
+  - Combined with existing MD (24), AR (75), IL (31), CO (19+) = 11 States / 700+ Counties LIVE Free Parcel APIs!
+  - Universal All-3,143-County Live Geocoder (U.S. Census Geocoder + Nominatim fallback)
+  - Live Nationwide FEMA NFHL Flood Zone & USFWS NWI Wetlands (all 50 states)
+  - Plug-and-Play REALIE_API_KEY hook for nationwide 180M+ parcel & recorded deed comp enrichment
+"""
+
+import os
+import re
+import html
+import math
+import urllib.parse
+from typing import Dict, Any, List, Optional, Tuple
+import requests
+
+# ==============================================================================
+# 1. ALL 50 U.S. STATES + DC STATUTORY TAX SALE REGISTRY (3,143 COUNTIES)
+# ==============================================================================
+# Regimes:
+#   "tax_lien"        -> Tax Lien Certificate States (15 + DC)
+#   "tax_deed"        -> Pure Tax Deed States (18)
+#   "redeemable_deed" -> Redeemable Tax Deed States (8)
+#   "hybrid"          -> Hybrid / Dual-System States (9)
+#
+# Disclosure:
+#   True  -> Public sale price disclosure (38 states + DC)
+#   False -> Non-Disclosure states (12: AK, ID, KS, LA, MS, MO, MT, NM, ND, TX, UT, WY)
+
+REGIME_META = {
+    "tax_lien": {
+        "label": "Tax Lien States",
+        "emoji": "🟢",
+        "short": "Tax Lien",
+        "command": "/liens",
+        "tagline": "Buy delinquent tax certificates for statutory interest (6%–24%/yr) or foreclose if unredeemed.",
+    },
+    "tax_deed": {
+        "label": "Pure Tax Deed States",
+        "emoji": "🔵",
+        "short": "Pure Tax Deed",
+        "command": "/deeds",
+        "tagline": "Bid directly for property ownership at auction — zero or short post-sale redemption; budget for Quiet Title.",
+    },
+    "redeemable_deed": {
+        "label": "Redeemable Tax Deed States",
+        "emoji": "🟣",
+        "short": "Redeemable Deed",
+        "command": "/redeemable",
+        "tagline": "Dual upside: collect massive flat redemption penalty (12%–50%) OR keep deed equity. Never rehab during redemption!",
+    },
+    "hybrid": {
+        "label": "Hybrid / Dual-System States",
+        "emoji": "🟡",
+        "short": "Hybrid",
+        "command": "/hybrid",
+        "tagline": "Mix of Tax Liens, Tax Deeds, Upset/Judicial Sales, or Redeemable Deeds depending on county or sale round.",
+    },
+}
+
+US_STATES_50: Dict[str, Dict[str, Any]] = {
+    "AL": {
+        "code": "AL", "name": "Alabama", "fips": "01", "counties": 67,
+        "regime": "hybrid", "disclosure": True,
+        "statutory_rate": "12% Interest (Liens) / 8%–12% (Redeemable)",
+        "redemption_period": "3 Years (Tax Lien & Tax Deed Redemption)",
+        "bidding_method": "Bid-down interest (Tax Lien counties) / Premium Bid (Tax Deed counties)",
+        "platforms": "GovEase, County Probate/Revenue Commissioners, AL DOR Tax Delinquent",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Most counties shifted from redeemable deeds to Act 2018-577 Tax Lien auctions via GovEase. State-held delinquent properties available via AL DOR online.",
+        "quiet_title": "3-year statutory redemption + Quiet Title / Ejectment action required for insurable title.",
+        "sos_url": "https://arc-sos.state.al.us/CGI/CORPNAME.MBR/INPUT",
+    },
+    "AK": {
+        "code": "AK", "name": "Alaska", "fips": "02", "counties": 30,
+        "regime": "tax_deed", "disclosure": False,
+        "statutory_rate": "N/A (Direct Foreclosed Deed)",
+        "redemption_period": "None post-auction (1-yr pre-deed / repurchase window in some boroughs)",
+        "bidding_method": "Premium / Sealed Bid",
+        "platforms": "Borough / Municipal Treasurer Auctions (Mat-Su, Fairbanks, Kenai, Anchorage)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Non-disclosure state. Borough-level sales with remote acreage; verify road access, wetlands, and permafrost before bidding.",
+        "quiet_title": "Quiet Title recommended for resale with title insurance; check Native allotment/federal easements.",
+        "sos_url": "https://www.commerce.alaska.gov/cbp/main/search/entities",
+    },
+    "AZ": {
+        "code": "AZ", "name": "Arizona", "fips": "04", "counties": 15,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "16% Max Simple Interest",
+        "redemption_period": "3 Years",
+        "bidding_method": "Bid-down interest (16% down to 0%–1%)",
+        "platforms": "RealAuction, ZeusAuction, County Treasurer OTC",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Highly liquid online February auctions (Maricopa, Pima, Pinal, Mohave). Unsold liens go Over-The-Counter (OTC) at full 16% interest!",
+        "quiet_title": "Judicial foreclosure after 3 years (A.R.S. § 42-18201) delivers clean Treasurer's Deed.",
+        "sos_url": "https://ecorp.azcc.gov/EntitySearch/Index",
+    },
+    "AR": {
+        "code": "AR", "name": "Arkansas", "fips": "05", "counties": 75,
+        "regime": "tax_deed", "disclosure": True,
+        "statutory_rate": "N/A (Direct COSL Limited Warranty Deed)",
+        "redemption_period": "0 Days Post-Sale (Effective July 2023!)",
+        "bidding_method": "Premium Bidding (COSL Auctions & Post-Auction Direct Purchase)",
+        "platforms": "Arkansas COSL (cosl.org), Bid4Assets Private Resales",
+        "gis_tier": "live_specialized",
+        "key_notes": "ALL 75 Counties LIVE in bot (/ar)! 0-day post-sale redemption, but check resort POA/SID traps (Fairfield Bay, Cherokee Village, Horseshoe Bend) & city mowing liens.",
+        "quiet_title": "COSL issues Limited Warranty Deed; Quiet Title (~$2.5k–$3.5k) or Tax Title Services needed for standard title insurance.",
+        "sos_url": "https://www.ark.org/corp-search/index.php",
+    },
+    "CA": {
+        "code": "CA", "name": "California", "fips": "06", "counties": 58,
+        "regime": "tax_deed", "disclosure": True,
+        "statutory_rate": "N/A (Direct Tax Deed)",
+        "redemption_period": "None (5-year pre-auction delinquency)",
+        "bidding_method": "Premium Bidding",
+        "platforms": "Bid4Assets, RealAuction, Grant Street Group (County Treasurer-Tax Collector)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "High equity opportunities but strict 1-year challenge window under Rev & Tax Code § 3725; verify Mello-Roos, HOA super-liens, and coastal/desert zoning.",
+        "quiet_title": "Quiet Title or 1-year statutory wait + specialized tax title certification (Tax Title Services).",
+        "sos_url": "https://bizfileonline.sos.ca.gov/search/business",
+    },
+    "CO": {
+        "code": "CO", "name": "Colorado", "fips": "08", "counties": 64,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "Fed Discount + 9% (~12%–15%/yr)",
+        "redemption_period": "3 Years",
+        "bidding_method": "Premium Bidding (Premium earns 0% interest & is NOT refunded!)",
+        "platforms": "RealAuction, ZeusAuction, County Treasurer (TylerHost LIVE in bot)",
+        "gis_tier": "live_specialized",
+        "key_notes": "Conejos, Gilpin & Gunnison County LIVE in bot! Watch for severed mineral traps & 2024 HB24-1056 post-Tyler public-auction requirement for Treasurer's Deeds.",
+        "quiet_title": "Treasurer's Deed application after 36 months now triggers public equity auction (HB24-1056); Quiet Title clears marketable title.",
+        "sos_url": "https://www.sos.state.co.us/biz/BusinessEntityCriteriaExt.do",
+    },
+    "CT": {
+        "code": "CT", "name": "Connecticut", "fips": "09", "counties": 8,
+        "regime": "redeemable_deed", "disclosure": True,
+        "statutory_rate": "18% Annual (1.5%/month)",
+        "redemption_period": "6 Months",
+        "bidding_method": "Premium Bidding",
+        "platforms": "Municipal Tax Collector Auctions (cttaxsales.com / Pullman & Comley)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Fast 6-month redemption at 1.5%/mo! Towns/cities run sales directly (not counties). Watch for municipal water/sewer & condo super-liens.",
+        "quiet_title": "Tax Collector's Deed vests automatically after 6 months if unredeemed; Quiet Title clears title insurance.",
+        "sos_url": "https://service.ct.gov/business/s/onlinebusinesssearch",
+    },
+    "DE": {
+        "code": "DE", "name": "Delaware", "fips": "10", "counties": 3,
+        "regime": "redeemable_deed", "disclosure": True,
+        "statutory_rate": "15%–20% Flat Penalty (County-specific)",
+        "redemption_period": "60 Days (New Castle/Kent) – 1 Year (Sussex)",
+        "bidding_method": "Premium Bidding",
+        "platforms": "County Sheriff Monition Sales (New Castle, Kent, Sussex)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Only 3 counties! Ultra-short 60-day redemption in New Castle/Kent (15%–20% penalty!). Check municipal monition/code liens before bidding.",
+        "quiet_title": "Court-confirmed Sheriff's Deed after monition sale delivers strong title; verify title insurer sign-off.",
+        "sos_url": "https://icis.corp.delaware.gov/Ecorp/EntitySearch/NameSearch.aspx",
+    },
+    "DC": {
+        "code": "DC", "name": "District of Columbia", "fips": "11", "counties": 1,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "18% Annual (1.5%/month)",
+        "redemption_period": "6 Months",
+        "bidding_method": "High-Bid Premium (Surplus earns 0%)",
+        "platforms": "DC Office of Tax and Revenue (OTR) Annual Tax Sale",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "High-value urban market with 6-month redemption & 18%/yr interest; institutional competition pushes premiums high.",
+        "quiet_title": "Judicial foreclosure in DC Superior Court after 6 months delivers fee-simple deed.",
+        "sos_url": "https://corponline.dcra.dc.gov/",
+    },
+    "FL": {
+        "code": "FL", "name": "Florida", "fips": "12", "counties": 67,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "18% Max (Mandatory 5% Minimum Floor!)",
+        "redemption_period": "2 Years (Then Investor files Tax Deed Application)",
+        "bidding_method": "Bid-down interest (18% down to 0.25%) + Subsequent Tax Deed Auction",
+        "platforms": "RealAuction, Grant Street Group (LienHub / DeedAuction)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "MASSIVE 5% FLOOR RULE: Even if you bid 0.25% interest, FL statutes guarantee a flat 5% minimum penalty on redemption! Unsold liens available OTC on LienHub.",
+        "quiet_title": "Tax Deed Sale after 2 years via Clerk of Court; Quiet Title (~$2.5k–$3.5k) clears title insurance (verify municipal code liens which can survive!).",
+        "sos_url": "https://search.sunbiz.org/Inquiry/CorporationSearch/ByName",
+    },
+    "GA": {
+        "code": "GA", "name": "Georgia", "fips": "13", "counties": 159,
+        "regime": "redeemable_deed", "disclosure": True,
+        "statutory_rate": "20% Flat Penalty (Yr 1) + 10%/yr thereafter",
+        "redemption_period": "12 Months (Until Barment Completed)",
+        "bidding_method": "Premium Bidding (Courthouse Steps — 1st Tuesday monthly)",
+        "platforms": "County Sheriff / Tax Commissioner Courthouse Auctions (159 counties!)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "20% flat penalty in Year 1 EVEN IF REDEEMED ON DAY 2! Never spend money on rehab before serving statutory Notice of Foreclosure of Right to Redeem ('Barment').",
+        "quiet_title": "After 12 months, serve Barment notice (45-day window), then file Quiet Title to unlock full marketable title.",
+        "sos_url": "https://ecorp.sos.ga.gov/BusinessSearch",
+    },
+    "HI": {
+        "code": "HI", "name": "Hawaii", "fips": "15", "counties": 5,
+        "regime": "redeemable_deed", "disclosure": True,
+        "statutory_rate": "12% Penalty",
+        "redemption_period": "1 Year",
+        "bidding_method": "Premium Bidding",
+        "platforms": "County Director of Finance Auctions (Honolulu, Maui, Hawaii, Kauai)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Rare inventory, high property values, 1-year redemption at 12% penalty. Verify lava zone (Big Island), leasehold vs. fee simple, and water/cesspool rules.",
+        "quiet_title": "Quiet Title required after 1-year redemption expiration for title insurance.",
+        "sos_url": "https://hbe.ehawaii.gov/documents/search.html",
+    },
+    "ID": {
+        "code": "ID", "name": "Idaho", "fips": "16", "counties": 44,
+        "regime": "tax_deed", "disclosure": False,
+        "statutory_rate": "N/A (Direct County Tax Deed)",
+        "redemption_period": "None post-auction (3-yr delinquency pre-auction)",
+        "bidding_method": "Premium Bidding",
+        "platforms": "County Commissioners / Treasurer Public Auctions",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Non-disclosure state. County takes deed after 3-year delinquency and auctions surplus; watch for rural access, water rights, and septic feasibility.",
+        "quiet_title": "Quiet Title action needed for marketable title insurance.",
+        "sos_url": "https://sosbiz.idaho.gov/search/business",
+    },
+    "IL": {
+        "code": "IL", "name": "Illinois", "fips": "17", "counties": 102,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "9% per 6 mos (18%/yr Max — P.A. 103-0555)",
+        "redemption_period": "2.5 Yrs (Res 1-6u) / 2 Yrs (Vacant) / 6 Mos (Comm)",
+        "bidding_method": "Bid-down penalty (9% down to 0%) — $0 Non-Refundable Premium!",
+        "platforms": "County Treasurer Online/Live Sales + ILTaxSale Trustee OTC (31 Counties LIVE in bot!)",
+        "gis_tier": "live_specialized",
+        "key_notes": "31 Priority Counties (22 Live APIs) LIVE in bot (/il)! P.A. 103-0555 cut max bid rate from 18%/6mo to 9%/6mo (18%/yr). Subsequent taxes earn 12%/yr.",
+        "quiet_title": "Judicial Tax Deed petition in Circuit Court delivers court-ordered deed (verify strict statutory notice compliance under 35 ILCS 200/22).",
+        "sos_url": "https://apps.ilsos.gov/businessentitysearch/",
+    },
+    "IN": {
+        "code": "IN", "name": "Indiana", "fips": "18", "counties": 92,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "10% (0–6 mo) / 15% (6–12 mo) + 5% on Overbid",
+        "redemption_period": "1 Year (Tax Sale) / 120 Days (Commissioners' Certificate Sale!)",
+        "bidding_method": "Premium Bidding (Overbid earns 5%/yr)",
+        "platforms": "SRI Services (sriservices.com), ZeusAuction, County Auditor (ALL 92 Counties LIVE GIS!)",
+        "gis_tier": "live_statewide_gis",
+        "key_notes": "ALL 92 Counties LIVE via IndianaMap GIS! Unsold fall liens drop to Commissioners' Certificate Sale with tiny minimum bids and 120-day redemption!",
+        "quiet_title": "Court-petitioned Tax Deed after redemption + Quiet Title clears title insurance; strict 4.5 & 4.6 notice rules.",
+        "sos_url": "https://bsd.sos.in.gov/publicbusinesssearch",
+    },
+    "IA": {
+        "code": "IA", "name": "Iowa", "fips": "19", "counties": 99,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "24% Annual (2%/month!)",
+        "redemption_period": "1 Year 9 Months (Regular) / 9 Mos (Public Nuisance)",
+        "bidding_method": "Bid-down % undivided interest (or Rotational/Random selection)",
+        "platforms": "IowaTaxAuction, GovEase, County Treasurer Online (June annual sales)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "One of the highest statutory interest rates in the U.S. (2%/month = 24%/yr!). Watch for institutional registration limits & never bid down undivided % below 100% unless pure yield play.",
+        "quiet_title": "90-day Notice of Expiration of Right of Redemption → County Treasurer's Deed → Quiet Title.",
+        "sos_url": "https://sos.iowa.gov/search/business/search.aspx",
+    },
+    "KS": {
+        "code": "KS", "name": "Kansas", "fips": "20", "counties": 105,
+        "regime": "tax_deed", "disclosure": False,
+        "statutory_rate": "N/A (Judicial Sheriff Tax Deed)",
+        "redemption_period": "None post-sale (Judicial foreclosure pre-sale)",
+        "bidding_method": "Premium Bidding",
+        "platforms": "County Sheriff / District Court Judicial Tax Foreclosure Auctions",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Non-disclosure state. Judicial foreclosure sales generally wipe out mortgages cleanly; verify special assessments and delinquent city weed/demo liens.",
+        "quiet_title": "Sheriff's Deed issued through court order; 1-year challenge window before standard title insurance.",
+        "sos_url": "https://www.kansas.gov/bess/flow/main?execution=e1s1",
+    },
+    "KY": {
+        "code": "KY", "name": "Kentucky", "fips": "21", "counties": 120,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "12% Interest + 10% Statutory Penalty + Admin Fees",
+        "redemption_period": "1 Year (Before Foreclosure Filing)",
+        "bidding_method": "Priority / Lottery (County Clerk Sale of Certificates of Delinquency)",
+        "platforms": "County Clerk Priority/Lottery Sales (120 counties)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Lottery/priority registration required in advance; strong 12% interest + attorney/admin fees recoverable on redemption.",
+        "quiet_title": "Judicial foreclosure lawsuit after 1 year results in Master Commissioner's Deed.",
+        "sos_url": "https://web.sos.ky.gov/ftsearch/",
+    },
+    "LA": {
+        "code": "LA", "name": "Louisiana", "fips": "22", "counties": 64,
+        "regime": "hybrid", "disclosure": False,
+        "statutory_rate": "12% Interest (1%/mo) + 5% Flat Penalty",
+        "redemption_period": "3 Years (18 Mos Blighted) — 2026 Constitutional Lien Reform",
+        "bidding_method": "Bid-down % / CivicSource Adjudicated Property Auctions",
+        "platforms": "CivicSource (civicsource.com), Parish Sheriff Tax Sales (64 Parishes)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Non-disclosure state (partial). Transitioning to modern tax lien auction rules under Act 774 / Const. Amend. CivicSource provides title-insured adjudicated deed auctions!",
+        "quiet_title": "CivicSource auctions often include title insurance; otherwise file Monition / Quiet Title after 3 years.",
+        "sos_url": "https://coraweb.sos.la.gov/CommercialSearch/CommercialSearch.aspx",
+    },
+    "ME": {
+        "code": "ME", "name": "Maine", "fips": "23", "counties": 16,
+        "regime": "tax_deed", "disclosure": True,
+        "statutory_rate": "N/A (Municipal Tax-Acquired Property Sales)",
+        "redemption_period": "None post-sale (18-mo automatic lien mortgage pre-sale)",
+        "bidding_method": "Sealed Bid / Public Auction (Post-Tyler Surplus Return Rules)",
+        "platforms": "Town Manager / Municipal Auctions (480+ towns & cities)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Automatic municipal foreclosure after 18 months; post-Tyler v. Hennepin reforms require towns to return surplus equity via brokered/public sales.",
+        "quiet_title": "Municipal Quitclaim Deed — Quiet Title action strongly recommended for title insurance.",
+        "sos_url": "https://icrs.informe.org/nei-sos-icrs/ICRS?MainPage=x",
+    },
+    "MD": {
+        "code": "MD", "name": "Maryland", "fips": "24", "counties": 24,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "6%–24% County-Specific (Baltimore City 18%, Anne Arundel 12%)",
+        "redemption_period": "6 Months (Shortest Major Tax Lien State!)",
+        "bidding_method": "High-Bid Premium (Excess over 40% assessed value gets 0% interest)",
+        "platforms": "RealAuction, BidBaltimore, County OTC Lists (ALL 24 Counties LIVE SDAT + Recorded Comps!)",
+        "gis_tier": "live_specialized",
+        "key_notes": "ALL 24 Jurisdictions LIVE with SDAT + Real Recorded Deed Comps + OTC Sync + Title Engine! Watch High-Bid Premium threshold & Owner-Occupied 9-month rule.",
+        "quiet_title": "Judicial Foreclosure of Right of Redemption in Circuit Court delivers clean fee-simple title!",
+        "sos_url": "https://egov.maryland.gov/BusinessExpress/EntitySearch",
+    },
+    "MA": {
+        "code": "MA", "name": "Massachusetts", "fips": "25", "counties": 14,
+        "regime": "hybrid", "disclosure": True,
+        "statutory_rate": "16% Interest",
+        "redemption_period": "6 Months – 1 Year (Until Land Court Decree)",
+        "bidding_method": "Municipal Tax Title Assignment / Auction",
+        "platforms": "Municipal Treasurer Sales (351 Cities/Towns)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "High 16% interest; 2024 post-Tyler reform requires surplus equity return & payment plan options before Land Court foreclosure.",
+        "quiet_title": "Land Court Decree of Foreclosure produces rock-solid insurable title (expensive legal ~$4k–$8k).",
+        "sos_url": "https://corp.sec.state.ma.us/CorpWeb/CorpSearch/CorpSearch.aspx",
+    },
+    "MI": {
+        "code": "MI", "name": "Michigan", "fips": "26", "counties": 83,
+        "regime": "tax_deed", "disclosure": True,
+        "statutory_rate": "N/A (Direct Foreclosed Tax Deed)",
+        "redemption_period": "None (Judicial foreclosure finalized March 31 pre-sale)",
+        "bidding_method": "Premium Bidding (Aug Minimum-Bid Sale → Oct No-Reserve / Post-Tyler Rules)",
+        "platforms": "Tax-Sale.info (Title Check), Wayne County Treasurer, Bid4Assets",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Huge inventory (Detroit/Wayne + 82 counties) via Tax-Sale.info. Always verify summer/winter current-year taxes & blight/water bills.",
+        "quiet_title": "Court-foreclosed deed; Quiet Title (~$2.5k) or Title Check certification clears title insurance.",
+        "sos_url": "https://cofs.lara.state.mi.us/SearchApi/Search/Search",
+    },
+    "MN": {
+        "code": "MN", "name": "Minnesota", "fips": "27", "counties": 87,
+        "regime": "tax_deed", "disclosure": True,
+        "statutory_rate": "N/A (State Tax-Forfeited Land Deed)",
+        "redemption_period": "None post-auction (Post-Tyler Repurchase / Surplus Rules)",
+        "bidding_method": "Public Auction / PublicSurplus / Sealed Bid",
+        "platforms": "PublicSurplus, County Land Commissioner / Auditor-Treasurer (ALL 87 Counties LIVE PRISM GIS!)",
+        "gis_tier": "live_statewide_gis",
+        "key_notes": "ALL 87 Counties LIVE via MnGeo PRISM GIS! Watch for post-Tyler 2024 MN reforms (surplus return) & verify special assessments (water/sewer) that may be re-assessed!",
+        "quiet_title": "State Deed from MN Dept of Revenue; Quiet Title or Examiner of Titles proceeding clears title insurance.",
+        "sos_url": "https://mblsportal.sos.state.mn.us/Business/Search",
+    },
+    "MS": {
+        "code": "MS", "name": "Mississippi", "fips": "28", "counties": 82,
+        "regime": "tax_lien", "disclosure": False,
+        "statutory_rate": "18% Annual (1.5%/month!)",
+        "redemption_period": "2 Years",
+        "bidding_method": "Premium Bidding (Online via GovEase — August Annual Sales)",
+        "platforms": "GovEase (govease.com), MS Secretary of State Tax-Forfeited Lands",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Non-disclosure state. Strong 1.5%/mo statutory interest + cheap Secretary of State tax-forfeited OTC land patents!",
+        "quiet_title": "Chancery Clerk Tax Deed after 2 years; Quiet Title action required for marketable title insurance.",
+        "sos_url": "https://corp.sos.ms.gov/corp/portal/c/page/corpBusinessIdSearch/portal.aspx",
+    },
+    "MO": {
+        "code": "MO", "name": "Missouri", "fips": "29", "counties": 115,
+        "regime": "hybrid", "disclosure": False,
+        "statutory_rate": "10% Annual Interest (1st/2nd Sale)",
+        "redemption_period": "1 Year (1st/2nd Sale) | 90 Days (3rd Sale) | 0 Days (Post-3rd OTC!)",
+        "bidding_method": "Premium Bidding (4th Monday in August)",
+        "platforms": "County Collector Courthouse Auctions & Post-3rd Offering OTC Lists",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Non-disclosure state. 1st & 2nd offerings have 1-yr redemption; 3rd offering drops to 90 days; Post-3rd Offering OTC deeds convey immediately with NO redemption!",
+        "quiet_title": "Collector's Deed requires Quiet Title (~$2.5k–$3.5k) for title insurance; strict certified-mail & title-search notice rules on 1st/2nd sales.",
+        "sos_url": "https://bsd.sos.mo.gov/BusinessEntity/BESearch.aspx",
+    },
+    "MT": {
+        "code": "MT", "name": "Montana", "fips": "30", "counties": 56,
+        "regime": "tax_lien", "disclosure": False,
+        "statutory_rate": "10% Interest + 2% Penalty",
+        "redemption_period": "3 Years (2 Years for Dilapidated/Vacant)",
+        "bidding_method": "Assignment / County Treasurer Tax Lien Attachment",
+        "platforms": "County Treasurer Tax Lien Assignments",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Non-disclosure state. Under revised MT law, counties attach liens and sell assignments; post-Tyler auction process applies when requesting Tax Deed.",
+        "quiet_title": "Tax Deed via County Treasurer auction + Quiet Title for title insurance.",
+        "sos_url": "https://biz.sosmt.gov/search/business",
+    },
+    "NE": {
+        "code": "NE", "name": "Nebraska", "fips": "31", "counties": 93,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "14% Annual Interest",
+        "redemption_period": "3 Years",
+        "bidding_method": "Round-Robin / Random Selection (1st Monday in March)",
+        "platforms": "County Treasurer Live/Online Round-Robin (zeusauction / local)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Consistent 14% interest! Post-Tyler LB727 reform updated Treasurer's Deed process so excess equity is protected via judicial/auction mechanisms.",
+        "quiet_title": "Judicial foreclosure or Treasurer's Deed after 3 years + Quiet Title.",
+        "sos_url": "https://www.nebraska.gov/sos/corp/corpsearch.cgi",
+    },
+    "NV": {
+        "code": "NV", "name": "Nevada", "fips": "32", "counties": 17,
+        "regime": "tax_deed", "disclosure": True,
+        "statutory_rate": "N/A (Direct County Tax Deed)",
+        "redemption_period": "None (2-year statutory challenge window)",
+        "bidding_method": "Premium Bidding",
+        "platforms": "Bid4Assets (Clark/Las Vegas, Washoe/Reno, Nye, Elko, Lyon)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Very popular online Bid4Assets land market (Elko, Nye, Humboldt, Clark). Always verify legal road access, water haul/well depth, and HOA super-liens in Las Vegas!",
+        "quiet_title": "2-year statute of limitations (NRS 361.600) or Quiet Title / Tax Title Services for immediate resale with title insurance.",
+        "sos_url": "https://esos.nv.gov/EntitySearch/OnlineEntitySearch",
+    },
+    "NH": {
+        "code": "NH", "name": "New Hampshire", "fips": "33", "counties": 10,
+        "regime": "tax_deed", "disclosure": True,
+        "statutory_rate": "14% Pre-Deed / N/A Post-Auction",
+        "redemption_period": "None post-auction (2-yr pre-deed municipal lien)",
+        "bidding_method": "Municipal Sealed Bid / Public Auction",
+        "platforms": "Town / City Tax Collector Auctions (St. Jean Auctioneers, municipal sites)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Towns take Tax Collector's Deed after 2 years and auction surplus properties; strict surplus return statutes apply.",
+        "quiet_title": "Municipal Quitclaim Deed — budget for Quiet Title before retail exit.",
+        "sos_url": "https://quickstart.sos.nh.gov/online/BusinessInquire",
+    },
+    "NJ": {
+        "code": "NJ", "name": "New Jersey", "fips": "34", "counties": 21,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "18% Max (8% on 1st $1,500) + 2%–6% Year-End Penalty",
+        "redemption_period": "2 Years (Municipal Liens: 6 Mos)",
+        "bidding_method": "Bid-down interest (18% → 0%) then High-Bid Premium",
+        "platforms": "RealAuction (NJTaxLienInvestor.com), 564 Municipal Tax Collectors (ALL 21 Counties LIVE GIS + SALE_PRICE!)",
+        "gis_tier": "live_statewide_gis",
+        "key_notes": "ALL 21 Counties LIVE via NJGIN Cadastral WITH REAL RECORDED SALE_PRICE & LAST_YR_TX! Yield comes from paying subsequent quarterly taxes at 18%!",
+        "quiet_title": "Judicial Foreclosure in NJ Superior Court (2024 post-Tyler sheriff-sale option added for equity protection).",
+        "sos_url": "https://www.njportal.com/DOR/BusinessNameSearch/Search/BusinessName",
+    },
+    "NM": {
+        "code": "NM", "name": "New Mexico", "fips": "35", "counties": 33,
+        "regime": "tax_deed", "disclosure": False,
+        "statutory_rate": "N/A (Direct State Tax Deed)",
+        "redemption_period": "None post-sale (3-yr delinquency pre-sale)",
+        "bidding_method": "Premium Bidding",
+        "platforms": "NM Taxation & Revenue Dept (Property Tax Division) County Auctions",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Non-disclosure state. Cheap desert/rural land in Valencia, Torrance, Deming/Luna, and Taos; verify road access, zoning, and utility distance.",
+        "quiet_title": "State Tax Deed conveys title subject to 2-year challenge window → Quiet Title clears title insurance.",
+        "sos_url": "https://portal.sos.state.nm.us/BFS/online/CorporationBusinessSearch",
+    },
+    "NY": {
+        "code": "NY", "name": "New York", "fips": "36", "counties": 62,
+        "regime": "hybrid", "disclosure": True,
+        "statutory_rate": "10%–12% (Lien counties) / N/A (Upstate In Rem Deed Counties)",
+        "redemption_period": "None post-sale (Upstate In Rem) | 2 Yrs (Nassau/Suffolk/NYC Liens)",
+        "bidding_method": "Premium Bidding (AuctionsInternational, NYSAuctions, Bid4Assets)",
+        "platforms": "NYSAuctions.com, AuctionsInternational, County In Rem Sales",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Upstate counties run clean In Rem Tax Deed auctions (no post-sale redemption!), while Long Island/NYC use tax lien systems. Post-Tyler surplus rules active.",
+        "quiet_title": "County Quitclaim Deed on In Rem sales; verify school & village tax survival (separate tax rolls!) and budget for Quiet Title.",
+        "sos_url": "https://apps.dos.ny.gov/publicInquiry/",
+    },
+    "NC": {
+        "code": "NC", "name": "North Carolina", "fips": "37", "counties": 100,
+        "regime": "tax_deed", "disclosure": True,
+        "statutory_rate": "N/A (Direct Judicial Tax Deed)",
+        "redemption_period": "10-Day Rolling Upset Bid Period (No Redemption After Confirmation!)",
+        "bidding_method": "Premium Bidding + Rolling 10-Day Upset Bids (+5% or $750 min)",
+        "platforms": "County Courthouse, Kania Law Firm (kanialawfirm.com), Zacchaeus Legal (ALL 100 Counties LIVE OneMap GIS!)",
+        "gis_tier": "live_statewide_gis",
+        "key_notes": "ALL 100 Counties LIVE via NC OneMap GIS (owner, mailing, land/imp values, comps)! Each upset bid resets a new 10-day clock; once confirmed, deed is FINAL!",
+        "quiet_title": "Judicial tax foreclosure deed under N.C.G.S. § 105-374 gives strong title; verify HOA/municipal assessment survival.",
+        "sos_url": "https://www.sosnc.gov/online_services/search/by_title/_Business_Registration",
+    },
+    "ND": {
+        "code": "ND", "name": "North Dakota", "fips": "38", "counties": 53,
+        "regime": "tax_deed", "disclosure": False,
+        "statutory_rate": "N/A (Direct County Tax Deed)",
+        "redemption_period": "None post-auction (3-yr delinquency pre-sale)",
+        "bidding_method": "Premium Bidding (Annual November County Auditor Auctions)",
+        "platforms": "County Auditor Public Auctions & Unsold OTC Inventory",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Non-disclosure state. Unsold November parcels often available OTC at minimum bid; verify mineral rights severance (Bakken oil regions!).",
+        "quiet_title": "County Deed; Quiet Title action needed for marketable title insurance.",
+        "sos_url": "https://firststop.sos.nd.gov/search/business",
+    },
+    "OH": {
+        "code": "OH", "name": "Ohio", "fips": "39", "counties": 88,
+        "regime": "hybrid", "disclosure": True,
+        "statutory_rate": "18% Max (Tax Lien Counties) / N/A (Sheriff & Forfeited Deed Sales)",
+        "redemption_period": "1 Year (Liens) | None Post-Confirmation (Sheriff/Forfeited Land Sales)",
+        "bidding_method": "Bid-down (Liens) / Premium Bidding (RealAuction Sheriff & Auditor Forfeited Sales)",
+        "platforms": "RealAuction (OH Sheriff Sales), County Auditor Forfeited Land Sales, County Land Banks",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Dual powerhouse: large metro counties sell tax lien portfolios to funds, while Auditor Forfeited Land Sales & Sheriff Foreclosures offer super-low-cost deeds!",
+        "quiet_title": "Sheriff Foreclosure Deed gives strong judicial title; Auditor Forfeited Deed needs Quiet Title for title insurance.",
+        "sos_url": "https://businesssearch.ohiosos.gov/",
+    },
+    "OK": {
+        "code": "OK", "name": "Oklahoma", "fips": "40", "counties": 77,
+        "regime": "hybrid", "disclosure": True,
+        "statutory_rate": "N/A (Direct County Resale Tax Deed — Legacy 8% Liens phased out)",
+        "redemption_period": "None post-Resale (3-yr delinquency pre-June Resale)",
+        "bidding_method": "Premium Bidding (2nd Monday in June Annual Resale + Commissioner's Sale OTC)",
+        "platforms": "County Treasurer June Resale Auctions & County Commissioner's Sales",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "June Resale conveys direct Resale Tax Deed (no post-sale redemption!); unsold lots go to County Commissioner's Sale for pennies on the dollar.",
+        "quiet_title": "Resale Tax Deed requires Quiet Title (~$2.5k–$3.5k) for title insurance; verify mineral rights (frequently severed in OK!).",
+        "sos_url": "https://www.sos.ok.gov/corp/corpInquiryFind.aspx",
+    },
+    "OR": {
+        "code": "OR", "name": "Oregon", "fips": "41", "counties": 36,
+        "regime": "tax_deed", "disclosure": True,
+        "statutory_rate": "N/A (Direct County Foreclosed Deed)",
+        "redemption_period": "None post-auction (2-yr pre-deed redemption)",
+        "bidding_method": "Premium / Sealed Bidding",
+        "platforms": "County Property Management / Sheriff Surplus Land Auctions (GovDeals, PublicSurplus)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Strict Oregon land-use/EFU (Exclusive Farm Use) zoning rules! Always verify buildability & Measure 49 / septic rules before bidding on rural land.",
+        "quiet_title": "County Bargain & Sale / Quitclaim Deed — Quiet Title recommended for title insurance.",
+        "sos_url": "https://egov.sos.state.or.us/br/pkg_web_name_srch_inq.login",
+    },
+    "PA": {
+        "code": "PA", "name": "Pennsylvania", "fips": "42", "counties": 67,
+        "regime": "hybrid", "disclosure": True,
+        "statutory_rate": "N/A (Upset / Judicial / Repository) | 10% (Philadelphia Sheriff Redeemable)",
+        "redemption_period": "None (Upset/Judicial/Repository) | 9 Mos (Philadelphia Non-Vacant!)",
+        "bidding_method": "3-Stage Funnel: Upset Sale → Judicial Sale → Repository OTC ($500–$1,500)",
+        "platforms": "Bid4Assets, County Tax Claim Bureaus (67 Counties)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "CRITICAL PA RULE: Upset Sale does NOT wipe out mortgages/liens! Wait for JUDICIAL SALE (free & clear of mortgages) or REPOSITORY OTC (dirt-cheap, free & clear!).",
+        "quiet_title": "Judicial & Repository sales extinguish most private liens (verify municipal water/sewer & IRS 120d); Quiet Title clears title insurance.",
+        "sos_url": "https://file.dos.pa.gov/search/business",
+    },
+    "RI": {
+        "code": "RI", "name": "Rhode Island", "fips": "44", "counties": 5,
+        "regime": "redeemable_deed", "disclosure": True,
+        "statutory_rate": "10% Flat (Months 1–6) + 1%/mo thereafter (16% Yr 1)",
+        "redemption_period": "1 Year (Until Superior Court Foreclosure)",
+        "bidding_method": "Bid-down % undivided interest (or Premium Bid)",
+        "platforms": "Municipal Tax Collector Auctions (39 Cities & Towns)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "10% flat penalty right away even if redeemed quickly! Must file petition in RI Superior Court after 1 year to foreclose right of redemption.",
+        "quiet_title": "Superior Court Foreclosure Decree clears fee-simple title (verify municipal utility liens).",
+        "sos_url": "https://business.sos.ri.gov/CorpWeb/CorpSearch/CorpSearch.aspx",
+    },
+    "SC": {
+        "code": "SC", "name": "South Carolina", "fips": "45", "counties": 46,
+        "regime": "hybrid", "disclosure": True,
+        "statutory_rate": "3% (Q1), 6% (Q2), 9% (Q3), 12% (Q4) — Capped at Opening Bid in Q4!",
+        "redemption_period": "12 Months",
+        "bidding_method": "Premium Bidding (Oct–Dec County Delinquent Tax Auctions)",
+        "platforms": "County Delinquent Tax Collector Courthouse Auctions (46 Counties)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "WATCH THE SC Q4 CAP: In months 1–9, 3%/6%/9% applies to your FULL BID; in months 10–12, 12% applies ONLY up to the opening tax amount! Don't overbid!",
+        "quiet_title": "Tax Deed after 12 months; 2-year statutory challenge window or Quiet Title (~$3k) for title insurance.",
+        "sos_url": "https://businessfilings.sc.gov/BusinessFiling/Entity/Search",
+    },
+    "SD": {
+        "code": "SD", "name": "South Dakota", "fips": "46", "counties": 66,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "10% Annual Interest",
+        "redemption_period": "3 Years (City) / 4 Years (Rural)",
+        "bidding_method": "Bid-down interest (10% down) / County Assignment",
+        "platforms": "County Treasurer Annual December Auctions",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Steady 10% yield with low competition in rural counties; long 3–4 year wait to request Tax Deed.",
+        "quiet_title": "Treasurer's Tax Deed after 60-day notice period → Quiet Title clears title insurance.",
+        "sos_url": "https://sosenterprise.sd.gov/BusinessServices/Business/FilingSearch.aspx",
+    },
+    "TN": {
+        "code": "TN", "name": "Tennessee", "fips": "47", "counties": 95,
+        "regime": "redeemable_deed", "disclosure": True,
+        "statutory_rate": "12% Annual Interest (1%/month)",
+        "redemption_period": "1 Year (180 Days if 5–8 yrs delinquent; 90 Days if >8 yrs!)",
+        "bidding_method": "Premium Bidding (Chancery / Circuit Court Tax Sales)",
+        "platforms": "GovEase, CivicSource, County Clerk & Master / Chancery Court Auctions",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Judicial Chancery Court sales! Shorter 90-day / 180-day redemption on older delinquencies (T.C.A. § 67-5-2701). Do NOT rehab during redemption!",
+        "quiet_title": "Chancery Court Clerk & Master's Deed carries strong judicial weight; verify title insurer after redemption expires.",
+        "sos_url": "https://tnbear.tn.gov/Ecommerce/FilingSearch.aspx",
+    },
+    "TX": {
+        "code": "TX", "name": "Texas", "fips": "48", "counties": 254,
+        "regime": "redeemable_deed", "disclosure": False,
+        "statutory_rate": "25% FLAT Penalty (Yr 1) | 50% FLAT Penalty (Yr 2 Homestead/Ag!)",
+        "redemption_period": "6 Months (Non-Homestead/Land) | 2 Years (Homestead/Ag/Mineral)",
+        "bidding_method": "Premium Bidding (1st Tuesday of Every Month!)",
+        "platforms": "RealAuction, Linebarger Goggan (lgbs.com), Perdue Brandon (pbfcm.com), MVBA, County Constable",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "KING OF REDEEMABLE DEEDS (254 Counties): 25% flat penalty in 6 months (= 50%+ annualized!) or 50% in Yr 2! NON-DISCLOSURE STATE: county GIS hides deed prices — verify comps on MLS/Zillow! NEVER rehab during redemption!",
+        "quiet_title": "Constable/Sheriff Tax Deed; wait out 6mo/2yr redemption + 1yr/2yr challenge window or file Quiet Title / Tax Title Services.",
+        "sos_url": "https://mycpa.cpa.state.tx.us/coa/",
+    },
+    "UT": {
+        "code": "UT", "name": "Utah", "fips": "49", "counties": 29,
+        "regime": "tax_deed", "disclosure": False,
+        "statutory_rate": "N/A (Direct County Tax Deed)",
+        "redemption_period": "None post-sale (4-yr pre-sale delinquency)",
+        "bidding_method": "Premium Bidding (May Annual Auctions)",
+        "platforms": "PublicSurplus, Bid4Assets, County Auditor May Auctions",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Non-disclosure state. Instant tax deed at May auctions; watch for landlocked desert parcels, water rights, and unplatted remote acreage.",
+        "quiet_title": "Auditor's Tax Deed — Quiet Title action needed for title insurance.",
+        "sos_url": "https://secure.utah.gov/bes/",
+    },
+    "VT": {
+        "code": "VT", "name": "Vermont", "fips": "50", "counties": 14,
+        "regime": "redeemable_deed", "disclosure": True,
+        "statutory_rate": "12% Annual (1%/month)",
+        "redemption_period": "1 Year",
+        "bidding_method": "Premium Bidding",
+        "platforms": "Town Tax Collector Auctions (247 Towns & Cities)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Town-level auctions with 1%/month redemption interest; check Act 250 / wastewater permit requirements on rural VT land.",
+        "quiet_title": "Tax Collector's Deed after 1 year; Quiet Title recommended for title insurance.",
+        "sos_url": "https://bizfilings.vermont.gov/online/BusinessInquire",
+    },
+    "VA": {
+        "code": "VA", "name": "Virginia", "fips": "51", "counties": 133,
+        "regime": "tax_deed", "disclosure": True,
+        "statutory_rate": "N/A (Direct Judicial Special Commissioner Deed)",
+        "redemption_period": "None post-court confirmation (Judicial Tax Sale)",
+        "bidding_method": "Premium Bidding",
+        "platforms": "Taxing Authority Consulting Services (TACS / taxva.com), Bid4Assets, Sands Anderson (ALL 133 Localities LIVE VGIN GIS!)",
+        "gis_tier": "live_statewide_gis",
+        "key_notes": "ALL 133 Counties & Independent Cities LIVE via VA VGIN GIS! Judicial tax sales run by Special Commissioners (TACS) wipe out mortgages cleanly upon court confirmation!",
+        "quiet_title": "Circuit Court Special Commissioner's Deed delivers high-quality judicial title; many VA title companies insure directly!",
+        "sos_url": "https://cis.scc.virginia.gov/EntitySearch/Index",
+    },
+    "WA": {
+        "code": "WA", "name": "Washington", "fips": "53", "counties": 39,
+        "regime": "tax_deed", "disclosure": True,
+        "statutory_rate": "N/A (Direct Judicial Treasurer Tax Deed)",
+        "redemption_period": "None (3-year pre-sale delinquency)",
+        "bidding_method": "Premium Bidding",
+        "platforms": "Bid4Assets, RealAuction, County Treasurer Foreclosure Sales",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Clean judicial foreclosure auctions online via Bid4Assets (King, Pierce, Spokane, Kitsap, Okanogan). Watch for wetlands, critical areas, and water availability (Hirst rule)!",
+        "quiet_title": "Treasurer's Tax Deed after judicial foreclosure; 3-year challenge period or Quiet Title / Tax Title Services.",
+        "sos_url": "https://ccfs.sos.wa.gov/#/",
+    },
+    "WV": {
+        "code": "WV", "name": "West Virginia", "fips": "54", "counties": 55,
+        "regime": "tax_lien", "disclosure": True,
+        "statutory_rate": "12% Annual Interest (1%/month)",
+        "redemption_period": "18 Months (Post-2022 State Auditor Centralized Rules)",
+        "bidding_method": "Premium Bidding (State Auditor Online / Regional Auctions)",
+        "platforms": "WV State Auditor (wvsao.gov) & Online Delinquent Land Sales (ALL 55 Counties LIVE WV GIS!)",
+        "gis_tier": "live_statewide_gis",
+        "key_notes": "ALL 55 Counties LIVE via WV GIS Technical Center (owner, mailing, legal, acres)! 2022 reform centralized sales under WV State Auditor; watch for severed coal/gas rights & steep terrain!",
+        "quiet_title": "State Auditor Tax Deed after notice-to-redeem window; Quiet Title recommended for retail resale.",
+        "sos_url": "https://apps.sos.wv.gov/business/corporations/",
+    },
+    "WI": {
+        "code": "WI", "name": "Wisconsin", "fips": "55", "counties": 72,
+        "regime": "tax_deed", "disclosure": True,
+        "statutory_rate": "N/A (Direct County Foreclosed Tax Deed)",
+        "redemption_period": "None post-auction (County takes deed after 2–3 yrs, then auctions)",
+        "bidding_method": "Premium / Sealed Bidding (WisconsinSurplus.com)",
+        "platforms": "WisconsinSurplus.com, County Treasurer/Clerk Auctions (ALL 72 Counties LIVE Statewide GIS!)",
+        "gis_tier": "live_statewide_gis",
+        "key_notes": "ALL 72 Counties LIVE via Wisconsin Statewide Parcels DB (owner, mailing, ESTFMKVALUE, land/imp values, comps)! Watch for post-Tyler surplus equity rules & lake/wetland setbacks.",
+        "quiet_title": "County Quitclaim Deed — Quiet Title action needed for marketable title insurance.",
+        "sos_url": "https://apps.dfi.wi.gov/apps/corpsearch/search.aspx",
+    },
+    "WY": {
+        "code": "WY", "name": "Wyoming", "fips": "56", "counties": 23,
+        "regime": "tax_lien", "disclosure": False,
+        "statutory_rate": "15% Annual Interest + 3% Statutory Penalty",
+        "redemption_period": "4 Years (Longest Redemption Window in U.S.)",
+        "bidding_method": "Random / Rotational Lottery (County Treasurer Annual Sales)",
+        "platforms": "County Treasurer Summer Auctions (23 Counties)",
+        "gis_tier": "nationwide_geocoder",
+        "key_notes": "Non-disclosure state. Strong 15% interest + 3% penalty on day 1, with low institutional bidding pressure because of random selection, but 4-year wait to deed.",
+        "quiet_title": "County Treasurer's Tax Deed after 4 years + statutory notices → Quiet Title.",
+        "sos_url": "https://wyobiz.wyo.gov/Business/FilingSearch.aspx",
+    },
+}
+
+STATE_NAME_TO_CODE: Dict[str, str] = {}
+STATE_FIPS_TO_CODE: Dict[str, str] = {}
+for _sc, _sm in US_STATES_50.items():
+    STATE_NAME_TO_CODE[_sc.lower()] = _sc
+    STATE_NAME_TO_CODE[_sm["name"].lower()] = _sc
+    STATE_NAME_TO_CODE[_sm["name"].lower().replace(" ", "")] = _sc
+    STATE_FIPS_TO_CODE[_sm["fips"]] = _sc
+
+# Live verified free statewide GIS endpoints (tested HTTP 200 & field-verified)
+STATEWIDE_GIS_ENDPOINTS = {
+    "NC": {
+        "url": "https://services.nconemap.gov/secure/rest/services/NC1Map_Parcels/MapServer/0/query",
+        "name": "North Carolina OneMap Statewide Parcels (100 Counties)",
+        "timeout": 12,
+    },
+    "WI": {
+        "url": "https://services3.arcgis.com/n6uYoouQZW75n5WI/arcgis/rest/services/Wisconsin_Statewide_Parcels_DB/FeatureServer/0/query",
+        "name": "Wisconsin Statewide Parcels DB (72 Counties)",
+        "timeout": 12,
+    },
+    "NJ": {
+        "url": "https://maps.nj.gov/arcgis/rest/services/Framework/Cadastral/MapServer/0/query",
+        "name": "New Jersey NJGIN Statewide Cadastral (21 Counties w/ Recorded Sales)",
+        "timeout": 14,
+    },
+    "MN": {
+        "url": "https://enterprise.gisdata.mn.gov/aghost/rest/services/us_mn_state_mngeo/plan_prism_minnesota/FeatureServer/0/query",
+        "name": "Minnesota MnGeo PRISM Statewide Parcels (87 Counties)",
+        "timeout": 15,
+    },
+    "IN": {
+        "url": "https://gisdata.in.gov/server/rest/services/Hosted/Parcel_Boundaries_of_Indiana_Current/FeatureServer/0/query",
+        "name": "IndianaMap Statewide Parcels (92 Counties)",
+        "timeout": 12,
+    },
+    "WV": {
+        "url": "https://services.wvgis.wvu.edu/arcgis/rest/services/Planning_Cadastre/WV_Parcels/MapServer/0/query",
+        "name": "West Virginia GIS Statewide Parcels (55 Counties)",
+        "timeout": 12,
+    },
+    "VA": {
+        "url": "https://vginmaps.vdem.virginia.gov/arcgis/rest/services/VA_Base_Layers/VA_Parcels/MapServer/0/query",
+        "name": "Virginia VGIN Statewide Parcels (133 Counties & Cities)",
+        "timeout": 12,
+    },
+}
+
+FEMA_NFHL_URL = "https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28/query"
+USFWS_NWI_URL = "https://fwspublicservices.wim.usgs.gov/wetlandsmapservice/rest/services/Wetlands/MapServer/0/query"
+CENSUS_GEOCODER_URL = "https://geocoding.geo.census.gov/geocoder/geographies/onelineaddress"
+
+
+# ==============================================================================
+# 2. UTILITY HELPERS (STATE DETECTION, GEOMETRY, FEMA/NWI, GEOCODING)
+# ==============================================================================
+
+def normalize_state_code(raw: str) -> Optional[str]:
+    if not raw:
+        return None
+    cleaned = re.sub(r"[^a-zA-Z\s]", "", str(raw)).strip().lower()
+    if not cleaned:
+        return None
+    if cleaned in STATE_NAME_TO_CODE:
+        return STATE_NAME_TO_CODE[cleaned]
+    compact = cleaned.replace(" ", "")
+    if compact in STATE_NAME_TO_CODE:
+        return STATE_NAME_TO_CODE[compact]
+    return None
+
+
+def detect_us_state_from_query(raw_query: str) -> Optional[str]:
+    """
+    Detect an explicit U.S. state abbreviation or full state name in a query
+    without causing false positives on common English words ('in', 'or', 'me', 'hi', 'ok', 'de', 'la', 'ma', 'pa', 'va').
+    """
+    q = str(raw_query or "").strip()
+    if not q:
+        return None
+
+    # 1. Explicit full state names (longest first, e.g. 'North Carolina', 'West Virginia', 'New Jersey')
+    full_names = sorted(
+        [(m["name"], code) for code, m in US_STATES_50.items()],
+        key=lambda x: len(x[0]),
+        reverse=True,
+    )
+    for name, code in full_names:
+        if re.search(rf"\b{re.escape(name)}\b", q, re.I):
+            # Avoid false match on "Washington St" or "Virginia Ave" or "Georgia Rd" unless trailing or comma-preceded
+            if name in ("Washington", "Virginia", "Georgia", "Delaware", "Maryland", "Indiana", "Colorado", "Illinois", "Arkansas", "Nevada", "Maine", "Oregon", "Montana", "Wyoming"):
+                if re.search(rf"\b{re.escape(name)}\s+(st|street|ave|avenue|rd|road|dr|drive|ln|lane|blvd|ct|way|pl|pkwy|cir|hwy)\b", q, re.I):
+                    continue
+            return code
+
+    # 2. Trailing/comma-delimited 2-letter state code (e.g., "1600 Congress Ave, Austin, TX 78701" or "Raleigh, NC" or "TX 12345")
+    m_end = re.search(r"(?:,|\s)\s*([A-Z]{2})(?:\s+\d{5}(?:-\d{4})?)?\s*$", q)
+    if m_end:
+        st = m_end.group(1).upper()
+        if st in US_STATES_50:
+            return st
+
+    # Case-insensitive comma + 2-letter state + optional ZIP (e.g. "austin, tx 78701" or "charlotte, nc")
+    m_ci = re.search(r",\s*([a-zA-Z]{2})(?:\s+\d{5}(?:-\d{4})?)?\s*$", q)
+    if m_ci:
+        st = m_ci.group(1).upper()
+        if st in US_STATES_50:
+            return st
+
+    # Case-insensitive 2-letter state right before a 5-digit ZIP at end (e.g. "100 main st austin tx 78701")
+    m_zip = re.search(r"\b([a-zA-Z]{2})\s+\d{5}(?:-\d{4})?\s*$", q)
+    if m_zip:
+        st = m_zip.group(1).upper()
+        if st in US_STATES_50:
+            return st
+
+    # Leading unambiguous uppercase 2-letter state prefix (e.g. "NC 1703498211" or "WI 123-456" or "TX 400 Main St")
+    # Exclude English prepositions/words when lowercase: in, or, me, hi, ok, de, la, ma, pa, al, oh
+    ambiguous_2 = {"IN", "OR", "ME", "HI", "OK", "DE", "LA", "MA", "PA", "AL", "OH", "ID", "CO", "MD", "IL", "AR"}
+    m_lead = re.match(r"^([A-Za-z]{2})\s+(.+)$", q)
+    if m_lead:
+        raw_st = m_lead.group(1)
+        st = raw_st.upper()
+        if st in US_STATES_50:
+            if st not in ambiguous_2 or raw_st.isupper():
+                # Avoid matching "ST 123" etc. (already guaranteed in US_STATES_50)
+                return st
+
+    return None
+
+
+def _safe_float(v: Any, default: float = 0.0) -> float:
+    try:
+        if v is None or v == "":
+            return default
+        return float(str(v).replace("$", "").replace(",", "").strip())
+    except Exception:
+        return default
+
+
+def _haversine_miles(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    if not (lat1 and lon1 and lat2 and lon2):
+        return 0.0
+    r = 3958.8
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return round(2 * r * math.asin(min(1.0, math.sqrt(a))), 2)
+
+
+def _polygon_centroid_and_dims(geom: Optional[Dict[str, Any]]) -> Tuple[float, float, float, str, float]:
+    """Compute (lat, lon, acres_est, dims_str, min_side_ft) from WGS84 ArcGIS polygon rings."""
+    if not geom:
+        return 0.0, 0.0, 0.0, "See Plat", 999.0
+    rings = geom.get("rings")
+    if not rings or not rings[0]:
+        if geom.get("x") and geom.get("y"):
+            return float(geom["y"]), float(geom["x"]), 0.0, "See Plat", 999.0
+        return 0.0, 0.0, 0.0, "See Plat", 999.0
+    pts = rings[0]
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    cx = sum(xs) / len(xs)
+    cy = sum(ys) / len(ys)
+    # Approximate feet dimensions at latitude cy
+    ft_per_deg_lat = 364000.0
+    ft_per_deg_lon = 364000.0 * math.cos(math.radians(cy))
+    w_ft = abs(max(xs) - min(xs)) * ft_per_deg_lon
+    h_ft = abs(max(ys) - min(ys)) * ft_per_deg_lat
+    # Shoelace area in sq ft
+    area_sq_deg = 0.0
+    for i in range(len(pts) - 1):
+        area_sq_deg += pts[i][0] * pts[i + 1][1] - pts[i + 1][0] * pts[i][1]
+    area_sqft = abs(area_sq_deg) * 0.5 * ft_per_deg_lat * ft_per_deg_lon
+    acres_est = round(area_sqft / 43560.0, 3) if area_sqft > 50 else 0.0
+    min_side = round(min(w_ft, h_ft), 1) if (w_ft > 1 and h_ft > 1) else 999.0
+    dims_str = f"~{w_ft:.0f} ft x {h_ft:.0f} ft" if (w_ft > 5 and h_ft > 5) else "See Plat"
+    return round(cy, 6), round(cx, 6), acres_est, dims_str, min_side
+
+
+def fetch_fema_flood_live(lat: float, lon: float) -> str:
+    if not (lat and lon):
+        return "Verify FEMA"
+    try:
+        r = requests.get(
+            FEMA_NFHL_URL,
+            params={
+                "geometry": f"{lon},{lat}",
+                "geometryType": "esriGeometryPoint",
+                "inSR": "4326",
+                "spatialRel": "esriSpatialRelIntersects",
+                "outFields": "FLD_ZONE,ZONE_SUBTY",
+                "returnGeometry": "false",
+                "f": "json",
+            },
+            timeout=8,
+        )
+        feats = r.json().get("features", [])
+        if feats:
+            a = feats[0]["attributes"]
+            z = str(a.get("FLD_ZONE") or "X").strip()
+            sub = str(a.get("ZONE_SUBTY") or "").strip()
+            return f"Zone {z} ({sub[:38]})" if sub and sub != "None" else f"Zone {z}"
+        return "Zone X (Minimal)"
+    except Exception:
+        return "Verify FEMA"
+
+
+def fetch_nwi_wetland_live(lat: float, lon: float) -> str:
+    if not (lat and lon):
+        return "Verify NWI"
+    try:
+        r = requests.get(
+            USFWS_NWI_URL,
+            params={
+                "geometry": f"{lon},{lat}",
+                "geometryType": "esriGeometryPoint",
+                "inSR": "4326",
+                "spatialRel": "esriSpatialRelIntersects",
+                "outFields": "WETLAND_TYPE",
+                "returnGeometry": "false",
+                "f": "json",
+            },
+            timeout=8,
+        )
+        feats = r.json().get("features", [])
+        if feats:
+            types = sorted(set(str(x["attributes"].get("WETLAND_TYPE") or "").strip() for x in feats if x["attributes"].get("WETLAND_TYPE")))
+            if types:
+                return ", ".join(types)
+        return "None"
+    except Exception:
+        return "None (Verify)"
+
+
+def geocode_us_address_live(address_query: str) -> Optional[Dict[str, Any]]:
+    """
+    Universal 3,143-County Free Geocoder:
+      1. Official U.S. Census Geocoder (returns exact lat, lon, County, State, State/County FIPS, ZIP)
+      2. OpenStreetMap Nominatim fallback (for rural roads, subdivisions, or city+state queries)
+    """
+    q = str(address_query or "").strip()
+    if not q or len(q) < 4:
+        return None
+
+    # 1. U.S. Census Geocoder
+    try:
+        r = requests.get(
+            CENSUS_GEOCODER_URL,
+            params={
+                "address": q,
+                "benchmark": "Public_AR_Current",
+                "vintage": "Current_Current",
+                "format": "json",
+            },
+            timeout=9,
+        )
+        if r.status_code == 200:
+            matches = (r.json().get("result") or {}).get("addressMatches") or []
+            if matches:
+                m = matches[0]
+                coords = m.get("coordinates") or {}
+                comp = m.get("addressComponents") or {}
+                geos = m.get("geographies") or {}
+                counties = geos.get("Counties") or []
+                states = geos.get("States") or []
+
+                county_name = ""
+                county_fips = ""
+                state_fips = ""
+                if counties:
+                    county_name = str(counties[0].get("BASENAME") or counties[0].get("NAME") or "").strip()
+                    county_name = re.sub(r"\s+(County|Parish|Borough|Census Area)$", "", county_name, flags=re.I)
+                    county_fips = str(counties[0].get("COUNTY") or "").strip()
+                    state_fips = str(counties[0].get("STATE") or "").strip()
+                st_code = str(comp.get("state") or "").upper()
+                if not st_code and states:
+                    st_code = str(states[0].get("STUSAB") or "").upper()
+                if not st_code and state_fips in STATE_FIPS_TO_CODE:
+                    st_code = STATE_FIPS_TO_CODE[state_fips]
+
+                matched_addr = str(m.get("matchedAddress") or q).strip()
+                street_exact = matched_addr.split(",")[0].strip() if "," in matched_addr else " ".join(p for p in [comp.get("fromAddress"), comp.get("preDirection"), comp.get("streetName"), comp.get("suffixType"), comp.get("suffixDirection")] if p).strip()
+                return {
+                    "matched_address": matched_addr,
+                    "street": street_exact,
+                    "city": str(comp.get("city") or "").title(),
+                    "state": st_code,
+                    "zip": str(comp.get("zip") or "").strip(),
+                    "county": county_name or "County",
+                    "state_fips": state_fips,
+                    "county_fips": county_fips,
+                    "fips5": f"{state_fips}{county_fips}" if (state_fips and county_fips) else "",
+                    "lat": round(float(coords.get("y") or 0.0), 6),
+                    "lon": round(float(coords.get("x") or 0.0), 6),
+                    "source": "U.S. Census Geocoder (3,143 Counties)",
+                }
+    except Exception:
+        pass
+
+    # 2. Nominatim fallback (only if query looks like a US address/place, never pure APN)
+    if re.search(r"[a-zA-Z]{3,}", q):
+        try:
+            r = requests.get(
+                "https://nominatim.openstreetmap.org/search",
+                params={"q": q, "countrycodes": "us", "format": "json", "addressdetails": 1, "limit": 1},
+                headers={"User-Agent": "LandsswapRealEstateBot/2.0 (tax-sale-research)"},
+                timeout=8,
+            )
+            if r.status_code == 200:
+                items = r.json() or []
+                if items:
+                    it = items[0]
+                    ad = it.get("address") or {}
+                    st_raw = ad.get("state") or ""
+                    st_code = normalize_state_code(st_raw) or detect_us_state_from_query(q) or ""
+                    if st_code:
+                        county_raw = str(ad.get("county") or "").strip()
+                        county_clean = re.sub(r"\s+(County|Parish|Borough|City and Borough)$", "", county_raw, flags=re.I)
+                        street = " ".join(p for p in [ad.get("house_number"), ad.get("road")] if p).strip()
+                        city = str(ad.get("city") or ad.get("town") or ad.get("village") or ad.get("hamlet") or "").strip()
+                        return {
+                            "matched_address": str(it.get("display_name") or q).split(", United States")[0].strip(),
+                            "street": street or q.split(",")[0].strip(),
+                            "city": city,
+                            "state": st_code,
+                            "zip": str(ad.get("postcode") or "").split("-")[0].strip(),
+                            "county": county_clean or city or "County",
+                            "state_fips": US_STATES_50[st_code]["fips"],
+                            "county_fips": "",
+                            "fips5": "",
+                            "lat": round(float(it.get("lat") or 0.0), 6),
+                            "lon": round(float(it.get("lon") or 0.0), 6),
+                            "source": "OpenStreetMap Nominatim Geocoder",
+                        }
+        except Exception:
+            pass
+
+    return None
+
+
+def fetch_census_acs_county_optional(state_fips: str, county_fips: str) -> Optional[Dict[str, Any]]:
+    """Optional U.S. Census ACS 5-year county median home value & income when CENSUS_API_KEY env var is configured."""
+    key = os.environ.get("CENSUS_API_KEY", "").strip()
+    if not key or not state_fips or not county_fips:
+        return None
+    try:
+        r = requests.get(
+            "https://api.census.gov/data/2023/acs/acs5",
+            params={
+                "get": "NAME,B25077_001E,B19013_001E,B01003_001E",
+                "for": f"county:{county_fips}",
+                "in": f"state:{state_fips}",
+                "key": key,
+            },
+            timeout=8,
+        )
+        if r.status_code == 200:
+            rows = r.json()
+            if len(rows) >= 2:
+                vals = rows[1]
+                return {
+                    "county_label": vals[0],
+                    "median_home_value": _safe_float(vals[1]),
+                    "median_household_income": _safe_float(vals[2]),
+                    "population": int(_safe_float(vals[3])),
+                }
+    except Exception:
+        pass
+    return None
+
+
+def fetch_realie_property_optional(address: str, state: str, city: str = "", zipcode: str = "") -> Optional[Dict[str, Any]]:
+    """
+    Optional plug-and-play nationwide 180M+ parcel enrichment via Realie.ai when REALIE_API_KEY is set.
+    Zero cost & instant no-op if REALIE_API_KEY is not configured.
+    """
+    api_key = os.environ.get("REALIE_API_KEY", "").strip()
+    if not api_key or not address or not state:
+        return None
+    try:
+        params = {"address": address, "state": state.upper()}
+        if city:
+            params["city"] = city
+        if zipcode:
+            params["zipCode"] = zipcode
+        r = requests.get(
+            "https://app.realie.ai/api/public/property/address",
+            headers={"Authorization": api_key},
+            params=params,
+            timeout=10,
+        )
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        prop = data.get("property") or data.get("data") or (data if isinstance(data, dict) and data.get("parcelId") else None)
+        if not prop or not isinstance(prop, dict):
+            return None
+        return {
+            "parcel": str(prop.get("parcelId") or prop.get("apn") or "").strip(),
+            "owner": str(prop.get("ownerName") or prop.get("owner") or "").strip(),
+            "mailing_address": str(prop.get("mailingAddress") or "").strip(),
+            "land_val": _safe_float(prop.get("landValue") or prop.get("assessedLandValue")),
+            "imp_val": _safe_float(prop.get("improvementValue") or prop.get("assessedImprovementValue")),
+            "actual_val": _safe_float(prop.get("totalMarketValue") or prop.get("modelValue") or prop.get("assessedValue")),
+            "assessed_val": _safe_float(prop.get("assessedValue") or prop.get("totalAssessedValue")),
+            "acres": _safe_float(prop.get("acres")) or (_safe_float(prop.get("lotSize")) / 43560.0 if _safe_float(prop.get("lotSize")) > 50 else 0.0),
+            "bldg_sqft": _safe_float(prop.get("buildingArea") or prop.get("sqft")),
+            "year_built": str(prop.get("yearBuilt") or "").strip(),
+            "sale_price": _safe_float(prop.get("transferPrice") or prop.get("lastSalePrice")),
+            "sale_date": str(prop.get("transferDate") or prop.get("lastSaleDate") or "")[:10],
+            "zoning": str(prop.get("zoning") or prop.get("landUse") or "").strip(),
+            "legal": str(prop.get("legalDescription") or "").strip(),
+            "data_source": "Realie.ai Nationwide Parcel API (3,143 Counties)",
+        }
+    except Exception:
+        return None
+
+
+# ==============================================================================
+# 3. LIVE FREE STATEWIDE PARCEL GIS ADAPTERS (NC, WI, NJ, MN, IN, WV, VA)
+# ==============================================================================
+
+def _parse_arcgis_feature_for_state(state_code: str, feat: Dict[str, Any], geo_fallback: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Normalize a raw ArcGIS feature from any of the 7 verified statewide parcel layers."""
+    a = feat.get("attributes") or {}
+    geom = feat.get("geometry") or {}
+    lat, lon, poly_ac, dims_str, min_side = _polygon_centroid_and_dims(geom)
+    if (not lat or not lon) and geo_fallback:
+        lat = geo_fallback.get("lat") or 0.0
+        lon = geo_fallback.get("lon") or 0.0
+
+    rec: Dict[str, Any] = {
+        "state": state_code,
+        "county": (geo_fallback or {}).get("county") or "County",
+        "parcel": "N/A",
+        "state_parcel_id": "",
+        "situs_address": (geo_fallback or {}).get("street") or "",
+        "city": (geo_fallback or {}).get("city") or "",
+        "zip": (geo_fallback or {}).get("zip") or "",
+        "owner": "See County Assessor",
+        "mailing_address": "See County Assessor",
+        "is_absentee": False,
+        "land_val": 0.0,
+        "imp_val": 0.0,
+        "actual_val": 0.0,
+        "assessed_val": 0.0,
+        "total_billed": 0.0,
+        "acres": poly_ac,
+        "dims_ft": dims_str,
+        "min_side_ft": min_side,
+        "prop_type": "Real Property",
+        "year_built": "",
+        "sale_price": 0.0,
+        "sale_date": "",
+        "subdivision": "",
+        "legal": "See County Assessor",
+        "lat": lat,
+        "lon": lon,
+        "data_source": STATEWIDE_GIS_ENDPOINTS[state_code]["name"],
+    }
+
+    if state_code == "NC":
+        rec["county"] = str(a.get("cntyname") or rec["county"]).title()
+        rec["parcel"] = str(a.get("parno") or a.get("altparno") or a.get("nparno") or "N/A").strip()
+        rec["state_parcel_id"] = str(a.get("nparno") or a.get("altparno") or "").strip()
+        rec["situs_address"] = str(a.get("siteadd") or rec["situs_address"] or "Vacant Parcel").strip()
+        rec["city"] = str(a.get("scity") or rec["city"]).title()
+        rec["zip"] = str(a.get("szip") or rec["zip"]).strip()
+        o1 = str(a.get("ownname") or "").strip()
+        o2 = str(a.get("ownname2") or "").strip()
+        rec["owner"] = f"{o1} / {o2}".strip(" /") if (o1 or o2) else "See County Assessor"
+        m_parts = [str(a.get(k) or "").strip() for k in ("mailadd", "mcity", "mstate", "mzip") if a.get(k)]
+        rec["mailing_address"] = ", ".join(m_parts) or "See County Assessor"
+        rec["land_val"] = _safe_float(a.get("landval"))
+        rec["imp_val"] = _safe_float(a.get("improvval"))
+        rec["actual_val"] = _safe_float(a.get("parval")) or _safe_float(a.get("presentval")) or (rec["land_val"] + rec["imp_val"])
+        rec["assessed_val"] = rec["actual_val"]
+        rec["acres"] = round(_safe_float(a.get("gisacres")) or _safe_float(a.get("recareano")) or poly_ac, 3)
+        rec["prop_type"] = str(a.get("parusedesc") or a.get("parusecode") or "Real Property").strip()
+        rec["subdivision"] = str(a.get("subdivisio") or "").strip()
+        rec["legal"] = str(a.get("legdecfull") or "See County Assessor").strip()
+        rec["sale_date"] = str(a.get("saledatetx") or "")[:10]
+        rec["year_built"] = str(a.get("structyear") or "").strip() if _safe_float(a.get("structyear")) > 1700 else ""
+
+    elif state_code == "WI":
+        rec["county"] = str(a.get("CONAME") or rec["county"]).title()
+        rec["parcel"] = str(a.get("PARCELID") or a.get("TAXPARCELID") or a.get("STATEID") or "N/A").strip()
+        rec["state_parcel_id"] = str(a.get("STATEID") or "").strip()
+        rec["situs_address"] = str(a.get("SITEADRESS") or a.get("SITEADRESS_STAND") or rec["situs_address"] or "Vacant Parcel").strip()
+        rec["city"] = str(a.get("PLACENAME") or rec["city"]).title()
+        rec["zip"] = str(a.get("ZIPCODE") or rec["zip"]).strip()
+        o1 = str(a.get("OWNERNME1") or "").strip()
+        o2 = str(a.get("OWNERNME2") or "").strip()
+        rec["owner"] = f"{o1} / {o2}".strip(" /") if (o1 or o2) else "See County Assessor"
+        rec["mailing_address"] = str(a.get("PSTLADRESS") or "See County Assessor").strip()
+        rec["land_val"] = _safe_float(a.get("LNDVALUE"))
+        rec["imp_val"] = _safe_float(a.get("IMPVALUE"))
+        rec["assessed_val"] = _safe_float(a.get("CNTASSDVALUE")) or (rec["land_val"] + rec["imp_val"])
+        rec["actual_val"] = _safe_float(a.get("ESTFMKVALUE")) or rec["assessed_val"]
+        rec["total_billed"] = _safe_float(a.get("NETPRPTA")) or _safe_float(a.get("GRSPRPTA"))
+        rec["acres"] = round(_safe_float(a.get("GISACRES")) or _safe_float(a.get("ASSDACRES")) or _safe_float(a.get("DEEDACRES")) or poly_ac, 3)
+        rec["prop_type"] = str(a.get("PROPCLASS") or "Real Property").strip()
+        if _safe_float(a.get("LATITUDE")) and _safe_float(a.get("LONGITUDE")):
+            rec["lat"] = round(_safe_float(a.get("LATITUDE")), 6)
+            rec["lon"] = round(_safe_float(a.get("LONGITUDE")), 6)
+
+    elif state_code == "NJ":
+        rec["county"] = str(a.get("COUNTY") or rec["county"]).title()
+        rec["parcel"] = str(a.get("PAMS_PIN") or a.get("GIS_PIN") or "N/A").strip()
+        rec["state_parcel_id"] = str(a.get("GIS_PIN") or a.get("PAMS_PIN") or "").strip()
+        rec["situs_address"] = str(a.get("PROP_LOC") or rec["situs_address"] or "Vacant Parcel").strip()
+        rec["city"] = str(a.get("MUN_NAME") or rec["city"]).title()
+        rec["zip"] = str(a.get("ZIP5") or a.get("ZIP_CODE") or rec["zip"]).strip()
+        rec["owner"] = str(a.get("OWNER_NAME") or "See Municipal Assessor").strip()
+        m_parts = [str(a.get(k) or "").strip() for k in ("ST_ADDRESS", "CITY_STATE", "ZIP_CODE") if a.get(k)]
+        rec["mailing_address"] = ", ".join(m_parts) or "See Municipal Assessor"
+        rec["land_val"] = _safe_float(a.get("LAND_VAL"))
+        rec["imp_val"] = _safe_float(a.get("IMPRVT_VAL"))
+        rec["assessed_val"] = _safe_float(a.get("NET_VALUE")) or (rec["land_val"] + rec["imp_val"])
+        rec["actual_val"] = rec["assessed_val"]
+        rec["total_billed"] = _safe_float(a.get("LAST_YR_TX"))
+        rec["acres"] = round(_safe_float(a.get("CALC_ACRE")) or poly_ac, 3)
+        rec["prop_type"] = f"Class {a.get('PROP_CLASS') or ''} {a.get('BLDG_DESC') or a.get('PROP_USE') or ''}".strip() or "Real Property"
+        rec["year_built"] = str(a.get("YR_CONSTR") or "").strip() if _safe_float(a.get("YR_CONSTR")) > 1700 else ""
+        rec["sale_price"] = _safe_float(a.get("SALE_PRICE"))
+        rec["sale_date"] = str(a.get("DEED_DATE") or "")[:10]
+        rec["legal"] = f"Block {a.get('PCLBLOCK') or 'N/A'}, Lot {a.get('PCLLOT') or 'N/A'} ({a.get('LAND_DESC') or ''})".strip()
+
+    elif state_code == "MN":
+        rec["county"] = str(a.get("co_name") or rec["county"]).title()
+        rec["parcel"] = str(a.get("state_pin") or a.get("fips_pid_join") or "N/A").strip()
+        rec["state_parcel_id"] = str(a.get("state_pin") or "").strip()
+        s_parts = [str(a.get(k) or "").strip() for k in ("anumber", "st_pre_dir", "st_name", "st_pos_typ", "st_pos_dir") if a.get(k)]
+        rec["situs_address"] = " ".join(s_parts) or rec["situs_address"] or "Vacant Parcel"
+        rec["city"] = str(a.get("ctu_name") or rec["city"]).title()
+        rec["zip"] = str(a.get("zip") or rec["zip"]).strip()
+        rec["owner"] = str(a.get("ownership") or "See County Assessor (PRISM Redacted)").strip()
+        rec["land_val"] = _safe_float(a.get("emv_land"))
+        rec["imp_val"] = _safe_float(a.get("emv_bldg"))
+        rec["actual_val"] = _safe_float(a.get("emv_total")) or (rec["land_val"] + rec["imp_val"])
+        rec["assessed_val"] = rec["actual_val"]
+        rec["acres"] = round(_safe_float(a.get("acres_poly")) or _safe_float(a.get("acres_deed")) or poly_ac, 3)
+        rec["prop_type"] = str(a.get("useclass1") or "Real Property").strip()
+        rec["year_built"] = str(a.get("year_built") or "").strip() if _safe_float(a.get("year_built")) > 1700 else ""
+
+    elif state_code == "IN":
+        rec["county"] = str(a.get("tax_county") or rec["county"]).title()
+        rec["parcel"] = str(a.get("state_parcel_id") or a.get("parcel_id") or "N/A").strip()
+        rec["state_parcel_id"] = str(a.get("state_parcel_id") or "").strip()
+        rec["situs_address"] = str(a.get("prop_add") or a.get("dlgf_prop_address") or rec["situs_address"] or "Vacant Parcel").strip()
+        rec["city"] = str(a.get("prop_city") or a.get("dlgf_prop_address_city") or rec["city"]).title()
+        rec["zip"] = str(a.get("prop_zip") or a.get("dlgf_prop_address_zip") or rec["zip"]).strip()
+        rec["prop_type"] = f"DLGF Class {a.get('dlgf_prop_class_code')}" if a.get("dlgf_prop_class_code") else "Real Property"
+        if _safe_float(a.get("latitude")) and _safe_float(a.get("longitude")):
+            rec["lat"] = round(_safe_float(a.get("latitude")), 6)
+            rec["lon"] = round(_safe_float(a.get("longitude")), 6)
+        if not rec["acres"] and _safe_float(a.get("SHAPE__Area")) > 0:
+            # Web Mercator / meters^2 approximate fallback
+            rec["acres"] = round(_safe_float(a.get("SHAPE__Area")) / 4046.86, 3) if poly_ac == 0 else poly_ac
+
+    elif state_code == "WV":
+        wv_c = str(a.get("COUNTY") or "").strip()
+        if wv_c and not wv_c.isdigit():
+            rec["county"] = wv_c.title()
+        rec["parcel"] = str(a.get("CleanParcelID") or a.get("GISPID") or "N/A").strip()
+        rec["state_parcel_id"] = str(a.get("GISPID") or "").strip()
+        rec["situs_address"] = str(a.get("FullPhysicalAddress") or rec["situs_address"] or "Vacant Parcel").strip()
+        rec["owner"] = str(a.get("FullOwnerName") or a.get("OWNER1") or "See County Assessor").strip()
+        rec["mailing_address"] = str(a.get("FullOwnerAddress") or "See County Assessor").strip()
+        rec["legal"] = str(a.get("FullLegalDescription") or a.get("IAS_LEGAL") or "See County Assessor").strip()
+        rec["acres"] = round(_safe_float(a.get("CALC_ACRE")) or poly_ac, 3)
+
+    elif state_code == "VA":
+        rec["county"] = str(a.get("LOCALITY") or rec["county"]).title()
+        rec["parcel"] = str(a.get("PARCELID") or a.get("VGIN_QPID") or "N/A").strip()
+        rec["state_parcel_id"] = str(a.get("VGIN_QPID") or "").strip()
+
+    # Clean duplicate "County" suffix (e.g. IndianaMap returns "Marion County")
+    rec["county"] = re.sub(r"\s+(County|Parish|Borough)$", "", str(rec["county"] or "County").strip(), flags=re.I).strip() or "County"
+
+    # Absentee check
+    m_up = rec["mailing_address"].upper()
+    s_up = rec["situs_address"].upper()
+    if m_up and "SEE " not in m_up and s_up and s_up[:8] not in m_up:
+        rec["is_absentee"] = True
+
+    return rec
+
+
+def _query_mn_prism_sql(geo_fallback: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """MnGeo PRISM FeatureServer/0 is an 87-county SQL attribute table (no spatial index)."""
+    cfg = STATEWIDE_GIS_ENDPOINTS["MN"]
+    county = re.sub(r"\s+County$", "", str(geo_fallback.get("county") or ""), flags=re.I).strip().replace("'", "").upper()
+    street = str(geo_fallback.get("street") or "").strip().upper()
+    if not county or not street:
+        return None
+    m_num = re.match(r"^(\d+)\s+(.+)$", street)
+    if not m_num:
+        return None
+    anum = m_num.group(1)
+    # Extract primary street core word (strip directional prefix/suffix & road type)
+    st_words = [w for w in re.sub(r"[^A-Z0-9\s]", "", m_num.group(2)).split() if w not in ("N", "S", "E", "W", "NE", "NW", "SE", "SW", "ST", "AVE", "RD", "DR", "LN", "BLVD", "CT", "WAY", "PL", "CIR", "PKWY")]
+    core = st_words[0] if st_words else ""
+    where = f"UPPER(co_name) = '{county}' AND anumber = '{anum}'" + (f" AND UPPER(st_name) LIKE '%{core}%'" if core else "")
+    try:
+        r = requests.get(
+            cfg["url"],
+            params={
+                "where": where,
+                "outFields": "state_pin,fips_pid_join,anumber,st_pre_dir,st_name,st_pos_typ,st_pos_dir,zip,ctu_name,co_name,acres_poly,acres_deed,emv_land,emv_bldg,emv_total,useclass1,year_built,ownership",
+                "returnGeometry": "false",
+                "resultRecordCount": 3,
+                "f": "json",
+            },
+            timeout=cfg["timeout"],
+        )
+        feats = r.json().get("features") or []
+        if feats:
+            return _parse_arcgis_feature_for_state("MN", feats[0], geo_fallback=geo_fallback)
+    except Exception:
+        pass
+    return None
+
+
+def query_statewide_gis_by_point(state_code: str, lat: float, lon: float, geo_fallback: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """
+    Query any of the 7 verified live statewide parcel GIS services:
+      - MN PRISM: fast SQL lookup by county + house number + street core (non-spatial table)
+      - NC, WI, NJ, IN, WV, VA: exact 0m point intersect, with automatic 45m buffer fallback
+        (handles U.S. Census street-centerline geocoder points that sit in road right-of-way!)
+    """
+    cfg = STATEWIDE_GIS_ENDPOINTS.get(state_code)
+    if not cfg:
+        return None
+    if state_code == "MN":
+        return _query_mn_prism_sql(geo_fallback or {}) if geo_fallback else None
+    if not (lat and lon):
+        return None
+
+    target_street = str((geo_fallback or {}).get("street") or "").strip().upper()
+    target_num = (re.match(r"^(\d+)", target_street).group(1) if re.match(r"^(\d+)", target_street) else "")
+
+    for dist_m in (0, 45):
+        try:
+            params = {
+                "geometry": f"{lon},{lat}",
+                "geometryType": "esriGeometryPoint",
+                "inSR": "4326",
+                "spatialRel": "esriSpatialRelIntersects",
+                "outFields": "*",
+                "returnGeometry": "true",
+                "outSR": "4326",
+                "resultRecordCount": 1 if dist_m == 0 else 6,
+                "f": "json",
+            }
+            if dist_m > 0:
+                params["distance"] = dist_m
+                params["units"] = "esriSRUnit_Meter"
+            r = requests.get(cfg["url"], params=params, timeout=cfg["timeout"])
+            feats = r.json().get("features") or []
+            if not feats:
+                continue
+            parsed = [_parse_arcgis_feature_for_state(state_code, f, geo_fallback=geo_fallback) for f in feats]
+            if len(parsed) == 1:
+                return parsed[0]
+            # Pick best match: exact street-number match first, otherwise nearest polygon centroid
+            if target_num:
+                for p in parsed:
+                    if re.match(rf"^{re.escape(target_num)}\b", str(p.get("situs_address") or "").strip()):
+                        return p
+            parsed.sort(key=lambda p: _haversine_miles(lat, lon, p["lat"], p["lon"]))
+            return parsed[0]
+        except Exception:
+            continue
+    return None
+
+
+def query_statewide_gis_by_apn_or_text(state_code: str, token: str) -> Optional[Dict[str, Any]]:
+    """Direct APN or street-address query on the 7 verified statewide parcel GIS layers."""
+    cfg = STATEWIDE_GIS_ENDPOINTS.get(state_code)
+    if not cfg or not token:
+        return None
+    clean = token.replace("'", "").strip().upper()
+    if not clean:
+        return None
+
+    where_clauses = []
+    if state_code == "NC":
+        where_clauses = [f"UPPER(parno) = '{clean}'", f"UPPER(altparno) = '{clean}'", f"UPPER(siteadd) LIKE '{clean[:24]}%'"]
+    elif state_code == "WI":
+        where_clauses = [f"UPPER(PARCELID) = '{clean}'", f"UPPER(TAXPARCELID) = '{clean}'", f"UPPER(SITEADRESS) LIKE '{clean[:24]}%'"]
+    elif state_code == "NJ":
+        where_clauses = [f"UPPER(PAMS_PIN) = '{clean}'", f"UPPER(GIS_PIN) = '{clean}'", f"UPPER(PROP_LOC) LIKE '{clean[:24]}%'"]
+    elif state_code == "MN":
+        where_clauses = [f"UPPER(state_pin) = '{clean}'", f"UPPER(fips_pid_join) LIKE '%{clean}%'"]
+    elif state_code == "IN":
+        where_clauses = [f"UPPER(state_parcel_id) = '{clean}'", f"UPPER(parcel_id) = '{clean}'", f"UPPER(prop_add) LIKE '{clean[:24]}%'"]
+    elif state_code == "WV":
+        where_clauses = [f"UPPER(CleanParcelID) = '{clean}'", f"UPPER(GISPID) = '{clean}'", f"UPPER(FullPhysicalAddress) LIKE '{clean[:24]}%'"]
+    elif state_code == "VA":
+        where_clauses = [f"UPPER(PARCELID) = '{clean}'", f"UPPER(VGIN_QPID) = '{clean}'"]
+
+    for wc in where_clauses:
+        try:
+            r = requests.get(
+                cfg["url"],
+                params={
+                    "where": wc,
+                    "outFields": "*",
+                    "returnGeometry": "true",
+                    "outSR": "4326",
+                    "resultRecordCount": 2,
+                    "f": "json",
+                },
+                timeout=cfg["timeout"],
+            )
+            feats = r.json().get("features") or []
+            if feats:
+                return _parse_arcgis_feature_for_state(state_code, feats[0])
+        except Exception:
+            continue
+    return None
+
+
+def fetch_statewide_gis_comps(subj: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Pull live comps for NC, WI, NJ, and MN directly from their free statewide GIS!
+      - NJ returns REAL RECORDED DEED SALES (SALE_PRICE + DEED_DATE)!
+      - NC & WI return fast compact-field spatial radius comps + nearby built homes!
+      - MN returns fast SQL city/county EMV comps from MnGeo PRISM!
+    """
+    st = str(subj.get("state") or "").upper()
+    lat = float(subj.get("lat") or 0.0)
+    lon = float(subj.get("lon") or 0.0)
+    cfg = STATEWIDE_GIS_ENDPOINTS.get(st)
+    if not cfg or st not in ("NC", "WI", "NJ", "MN"):
+        return {
+            "sold_comps": [],
+            "assessed_comps": [],
+            "nearby_homes": [],
+            "radius_miles": 0,
+            "source": "Nationwide Geocoder + Zillow/Redfin/Realie Hook",
+        }
+
+    subj_apn = str(subj.get("apn") or "").upper()
+    is_vacant = bool(subj.get("is_vacant", True))
+    sold_comps: List[Dict[str, Any]] = []
+    assessed_comps: List[Dict[str, Any]] = []
+    nearby_homes: List[Dict[str, Any]] = []
+    used_mi = 0.5
+
+    # MN PRISM uses SQL city/county query (non-spatial table)
+    if st == "MN":
+        co = str(subj.get("county") or "").replace("'", "").upper()
+        city = str(subj.get("city") or "").replace("'", "").upper()
+        if co:
+            w = f"UPPER(co_name) = '{co}' AND emv_total > 1500" + (f" AND UPPER(ctu_name) = '{city}'" if city else "")
+            try:
+                r = requests.get(
+                    cfg["url"],
+                    params={
+                        "where": w,
+                        "outFields": "state_pin,anumber,st_name,ctu_name,co_name,acres_poly,emv_land,emv_bldg,emv_total,useclass1",
+                        "returnGeometry": "false",
+                        "resultRecordCount": 30,
+                        "f": "json",
+                    },
+                    timeout=10,
+                )
+                for ft in (r.json().get("features") or []):
+                    p = _parse_arcgis_feature_for_state("MN", ft)
+                    apn = p["parcel"].upper()
+                    if not apn or apn == subj_apn:
+                        continue
+                    tot, lnd, imp, ac = p["actual_val"], p["land_val"], p["imp_val"], p["acres"]
+                    if imp >= 40000 and tot >= 60000:
+                        nearby_homes.append({"apn": apn, "address": p["situs_address"], "total_val": tot, "imp_val": imp, "acres": ac, "distance_mi": 0.0})
+                    if is_vacant and imp > 5000:
+                        continue
+                    if (not is_vacant) and imp < 15000:
+                        continue
+                    val_basis = lnd if (is_vacant and lnd > 0) else tot
+                    assessed_comps.append({
+                        "apn": apn, "address": p["situs_address"], "city": p["city"], "acres": ac,
+                        "price": val_basis, "price_per_acre": round(val_basis / ac, 0) if ac > 0 else 0.0,
+                        "sale_date": "MN PRISM Roll", "county_val": tot, "zoning": p["prop_type"],
+                        "distance_mi": 0.0, "comp_type": "MN PRISM City/County EMV Comp",
+                    })
+            except Exception:
+                pass
+        nearby_homes.sort(key=lambda x: -x["total_val"])
+        return {
+            "sold_comps": [],
+            "assessed_comps": assessed_comps[:8],
+            "nearby_homes": nearby_homes[:6],
+            "radius_miles": 0.0,
+            "source": cfg["name"],
+        }
+
+    if not (lat and lon):
+        return {"sold_comps": [], "assessed_comps": [], "nearby_homes": [], "radius_miles": 0, "source": cfg["name"]}
+
+    compact_fields = {
+        "NC": "parno,siteadd,scity,cntyname,gisacres,landval,improvval,parval,parusedesc",
+        "WI": "PARCELID,SITEADRESS,PLACENAME,CONAME,GISACRES,LNDVALUE,IMPVALUE,ESTFMKVALUE,CNTASSDVALUE,PROPCLASS,LATITUDE,LONGITUDE",
+        "NJ": "PAMS_PIN,PROP_LOC,MUN_NAME,COUNTY,CALC_ACRE,LAND_VAL,IMPRVT_VAL,NET_VALUE,SALE_PRICE,DEED_DATE,PROP_CLASS,PROP_USE",
+    }
+
+    for dist_m, dist_mi in [(650, 0.4), (1609, 1.0)]:
+        used_mi = dist_mi
+        try:
+            r = requests.get(
+                cfg["url"],
+                params={
+                    "geometry": f"{lon},{lat}",
+                    "geometryType": "esriGeometryPoint",
+                    "inSR": "4326",
+                    "distance": dist_m,
+                    "units": "esriSRUnit_Meter",
+                    "spatialRel": "esriSpatialRelIntersects",
+                    "outFields": compact_fields[st],
+                    "returnGeometry": "false" if st == "WI" else "true",
+                    "maxAllowableOffset": 0.0003,
+                    "outSR": "4326",
+                    "resultRecordCount": 35,
+                    "f": "json",
+                },
+                timeout=9,
+            )
+            feats = r.json().get("features") or []
+            seen = set()
+            for ft in feats:
+                p = _parse_arcgis_feature_for_state(st, ft)
+                apn = p["parcel"].upper()
+                if not apn or apn == subj_apn or apn in seen:
+                    continue
+                seen.add(apn)
+                dist = _haversine_miles(lat, lon, p["lat"], p["lon"])
+                ac = p["acres"]
+                tot = p["actual_val"]
+                lnd = p["land_val"]
+                imp = p["imp_val"]
+                sp = p["sale_price"]
+
+                if imp >= 40000 and tot >= 60000:
+                    nearby_homes.append({
+                        "apn": apn,
+                        "address": p["situs_address"],
+                        "total_val": tot,
+                        "imp_val": imp,
+                        "acres": ac,
+                        "distance_mi": dist,
+                    })
+
+                if st == "NJ" and sp >= 5000:
+                    if is_vacant and imp > 25000:
+                        continue
+                    sold_comps.append({
+                        "apn": apn,
+                        "address": p["situs_address"],
+                        "city": p["city"] or subj.get("city", ""),
+                        "acres": ac,
+                        "price": sp,
+                        "price_per_acre": round(sp / ac, 0) if ac > 0 else 0.0,
+                        "sale_date": p["sale_date"] or "Recorded",
+                        "county_val": tot,
+                        "zoning": p["prop_type"],
+                        "distance_mi": dist,
+                        "comp_type": "NJGIN Recorded Deed Sale",
+                    })
+
+                if tot >= 1500:
+                    if is_vacant and imp > 5000:
+                        continue
+                    if (not is_vacant) and imp < 15000:
+                        continue
+                    val_basis = (lnd if (is_vacant and lnd > 0) else tot)
+                    assessed_comps.append({
+                        "apn": apn,
+                        "address": p["situs_address"],
+                        "city": p["city"] or subj.get("city", ""),
+                        "acres": ac,
+                        "price": val_basis,
+                        "price_per_acre": round(val_basis / ac, 0) if ac > 0 else 0.0,
+                        "sale_date": "Live GIS Roll",
+                        "county_val": tot,
+                        "zoning": p["prop_type"],
+                        "distance_mi": dist,
+                        "comp_type": f"{st} Statewide GIS Valuation Comp",
+                    })
+
+            if len(sold_comps) >= 4 or len(assessed_comps) >= 5:
+                break
+        except Exception:
+            continue
+
+    sold_comps.sort(key=lambda x: x["distance_mi"])
+    assessed_comps.sort(key=lambda x: x["distance_mi"])
+    nearby_homes.sort(key=lambda x: -x["total_val"])
+    return {
+        "sold_comps": sold_comps[:8],
+        "assessed_comps": assessed_comps[:8],
+        "nearby_homes": nearby_homes[:6],
+        "radius_miles": used_mi,
+        "source": cfg["name"],
+    }
+
+
+# ==============================================================================
+# 4. REGIME-AWARE UNDERWRITING & UNIVERSAL 50-STATE RESOLVER
+# ==============================================================================
+
+def build_regime_decision_guidance(state_code: str, county_val: float = 0.0, fema: str = "", wetland: str = "") -> Dict[str, Any]:
+    """Generate state-regime-specific decision guidance (Tax Lien vs Tax Deed vs Redeemable Deed vs Hybrid)."""
+    st = US_STATES_50.get(state_code.upper())
+    if not st:
+        return {}
+    rm = REGIME_META[st["regime"]]
+    bullets = []
+    if st["regime"] == "tax_lien":
+        bullets.append(f"Yield Play: Earn {st['statutory_rate']} over {st['redemption_period']} redemption window.")
+        bullets.append("Target Tax-to-Value Ratio (TVR) < 10% and verify whether high-bid premiums earn 0% interest.")
+        if state_code == "FL":
+            bullets.append("FL 5% Floor Rule: Even a 0.25% bid earns a guaranteed 5% minimum penalty on redemption!")
+        elif state_code == "NJ":
+            bullets.append("NJ Subsequent Tax Strategy: Bid 0% + smart premium on Year 1, then pay subsequent quarters at 18%!")
+        elif state_code == "IL":
+            bullets.append("IL P.A. 103-0555: Max penalty is 9%/6mo (18%/yr); $0 non-refundable premium; subsequent taxes earn 12%/yr.")
+    elif st["regime"] == "tax_deed":
+        bullets.append(f"Ownership Play: Direct deed acquisition ({st['redemption_period']}). Target Max Auction Bid <= 35%–40% ERV.")
+        bullets.append("Budget $2,500–$4,500 for Quiet Title (or Tax Title Services) to unlock retail mortgageable resale.")
+        if state_code == "NC":
+            bullets.append("NC 10-Day Upset Rule: Expect rolling +5% ($750 min) upset bids; never exceed your ceiling!")
+    elif st["regime"] == "redeemable_deed":
+        bullets.append(f"Dual Upside: Collect {st['statutory_rate']} if redeemed within {st['redemption_period']}, OR keep full deed equity!")
+        bullets.append("CRITICAL RULE: Do NOT spend money on major rehab/repairs during the redemption window!")
+        if state_code == "TX":
+            bullets.append("TX Dual Redemption: 6 mos (25% flat penalty) on non-homestead/vacant land; 2 yrs (25% Yr1 / 50% Yr2) on homestead/ag!")
+        elif state_code == "GA":
+            bullets.append("GA Barment Rule: Wait 12 mos, serve statutory Barment notice (45 days), then file Quiet Title.")
+    else:  # hybrid
+        bullets.append(f"Hybrid Regime ({st['bidding_method']}): Verify whether THIS county's auction is Lien, Upset, Judicial, or OTC!")
+        if state_code == "PA":
+            bullets.append("PA Trap Warning: UPSET sales leave mortgages intact — bid JUDICIAL or REPOSITORY OTC for free & clear title!")
+        elif state_code == "SC":
+            bullets.append("SC Q4 Penalty Cap: Months 10–12 cap the 12% penalty to opening delinquent tax amount — avoid big overbids!")
+
+    if not st["disclosure"]:
+        bullets.append("NON-DISCLOSURE STATE: Public GIS hides recorded deed prices — verify comps via Zillow/MLS/Broker BPO or REALIE_API_KEY!")
+
+    f_up = str(fema or "").upper()
+    if any(z in f_up for z in ("ZONE AE", "ZONE A ", "ZONE VE", "ZONE AO", "ZONE AH")) or f_up.endswith("ZONE A"):
+        bullets.append("FLOOD HAZARD: Parcel touches FEMA 100-Yr Floodplain — apply 25%–35% haircut & confirm buildable pad.")
+    if wetland and "NONE" not in str(wetland).upper() and "VERIFY" not in str(wetland).upper():
+        bullets.append(f"WETLAND ALERT ({wetland}): Verify upland buildable area before bidding.")
+
+    return {
+        "state": st["code"],
+        "state_name": st["name"],
+        "regime": st["regime"],
+        "regime_label": rm["label"],
+        "regime_emoji": rm["emoji"],
+        "disclosure": st["disclosure"],
+        "disclosure_label": "Disclosure State (Public Deed Prices)" if st["disclosure"] else "Non-Disclosure State (Private Deed Prices)",
+        "statutory_rate": st["statutory_rate"],
+        "redemption_period": st["redemption_period"],
+        "bidding_method": st["bidding_method"],
+        "platforms": st["platforms"],
+        "quiet_title": st["quiet_title"],
+        "bullets": bullets,
+    }
+
+
+def search_nationwide_property(raw_query: str, state_override: Optional[str] = None) -> List[Dict[str, Any]]:
+    """
+    Universal 50-State / 3,143-County Property & Parcel Resolver:
+      1. Detects target U.S. state (explicit override or parsed from query).
+      2. For the 7 Free Live Statewide GIS states (NC, WI, NJ, MN, IN, WV, VA):
+         - Tries direct APN / street search if query looks like an APN or has state prefix.
+         - Geocodes address via U.S. Census Geocoder -> performs exact spatial point-intersect on Statewide GIS!
+      3. For ALL OTHER 39 states + DC (TX, FL, GA, CA, OH, PA, TN, SC, AL, etc.):
+         - Geocodes any address via U.S. Census Geocoder (exact County, State, FIPS, Lat/Lon).
+         - Optionally enriches via Realie.ai if REALIE_API_KEY is configured.
+      4. Enriches EVERY parcel nationwide with live FEMA NFHL Flood Zone, USFWS NWI Wetlands,
+         optional Census ACS County Median Value, and State-Regime Decision Playbook!
+    """
+    q = str(raw_query or "").strip()
+    if not q or len(q) < 3:
+        return []
+
+    st_code = normalize_state_code(state_override) if state_override else detect_us_state_from_query(q)
+    cleaned_token = q
+    if st_code:
+        # Strip leading state code if user wrote "NC 1703498211" or "TX 1600 Congress Ave..."
+        cleaned_token = re.sub(rf"^{st_code}\b[\s,:-]*", "", q, flags=re.I).strip() or q
+
+    rec: Optional[Dict[str, Any]] = None
+    geo: Optional[Dict[str, Any]] = None
+
+    # A. If query looks like a pure APN/PIN (mostly digits/dashes, no street words) and state has live GIS -> direct attribute lookup first!
+    looks_like_apn = bool(re.match(r"^[A-Z0-9\-\.\s/]{5,28}$", cleaned_token, re.I) and sum(c.isdigit() for c in cleaned_token) >= 5 and not re.search(r"\b(st|street|ave|rd|road|dr|drive|ln|lane|blvd|ct|way|pl|cir|hwy)\b", cleaned_token, re.I))
+    if st_code in STATEWIDE_GIS_ENDPOINTS and looks_like_apn:
+        rec = query_statewide_gis_by_apn_or_text(st_code, cleaned_token)
+
+    # B. Geocode via Universal 3,143-County U.S. Census Geocoder (+ Nominatim fallback)
+    if not rec:
+        geo_query = q
+        if st_code and not re.search(rf"\b{st_code}\b|\b{re.escape(US_STATES_50[st_code]['name'])}\b", q, re.I):
+            geo_query = f"{cleaned_token}, {st_code}"
+        geo = geocode_us_address_live(geo_query)
+        if geo:
+            st_code = geo.get("state") or st_code
+            if st_code in STATEWIDE_GIS_ENDPOINTS:
+                rec = query_statewide_gis_by_point(st_code, geo["lat"], geo["lon"], geo_fallback=geo)
+
+    # C. If still no hit in live statewide GIS, try street text query on statewide GIS
+    if not rec and st_code in STATEWIDE_GIS_ENDPOINTS:
+        first_part = cleaned_token.split(",")[0].strip()
+        if len(first_part) >= 5:
+            rec = query_statewide_gis_by_apn_or_text(st_code, first_part)
+
+    # D. Build base nationwide record from Census Geocoder if state has no free statewide GIS (e.g. TX, FL, GA, CA, OH, PA, TN...)
+    if not rec and geo and st_code and st_code in US_STATES_50:
+        rec = {
+            "state": st_code,
+            "county": geo.get("county") or "County",
+            "parcel": "See County CAD/Assessor",
+            "state_parcel_id": "",
+            "situs_address": geo.get("street") or geo.get("matched_address") or cleaned_token,
+            "city": geo.get("city") or "",
+            "zip": geo.get("zip") or "",
+            "owner": "See County Assessor / Enable REALIE_API_KEY",
+            "mailing_address": "See County Assessor",
+            "is_absentee": False,
+            "land_val": 0.0,
+            "imp_val": 0.0,
+            "actual_val": 0.0,
+            "assessed_val": 0.0,
+            "total_billed": 0.0,
+            "acres": 0.0,
+            "dims_ft": "See County Plat",
+            "min_side_ft": 999.0,
+            "prop_type": "Real Property",
+            "year_built": "",
+            "sale_price": 0.0,
+            "sale_date": "",
+            "subdivision": "",
+            "legal": "Verify on County Assessor / CAD",
+            "lat": geo.get("lat") or 0.0,
+            "lon": geo.get("lon") or 0.0,
+            "data_source": geo.get("source") or "U.S. Census Nationwide Geocoder (3,143 Counties)",
+        }
+
+    if not rec or not rec.get("state") or rec["state"] not in US_STATES_50:
+        return []
+
+    st_code = rec["state"]
+    st_meta = US_STATES_50[st_code]
+
+    # E. Optional Realie.ai Nationwide Parcel Enrichment (if REALIE_API_KEY is set and attributes are missing)
+    if (rec["actual_val"] <= 0 or "See County" in rec["owner"]) and rec.get("situs_address"):
+        realie = fetch_realie_property_optional(rec["situs_address"], st_code, rec.get("city", ""), rec.get("zip", ""))
+        if realie:
+            for k, v in realie.items():
+                if v not in (None, "", 0, 0.0):
+                    rec[k] = v
+
+    # F. Live FEMA NFHL Flood + USFWS NWI Wetlands + Optional Census ACS County Stats
+    rec["fema"] = fetch_fema_flood_live(rec["lat"], rec["lon"])
+    rec["wetland"] = fetch_nwi_wetland_live(rec["lat"], rec["lon"])
+    if geo and geo.get("state_fips") and geo.get("county_fips"):
+        acs = fetch_census_acs_county_optional(geo["state_fips"], geo["county_fips"])
+        if acs:
+            rec["county_acs"] = acs
+
+    # G. Attach Regime-Aware Statutory Playbook & Links
+    guidance = build_regime_decision_guidance(st_code, rec["actual_val"], rec["fema"], rec["wetland"])
+    rec["regime"] = st_meta["regime"]
+    rec["regime_label"] = REGIME_META[st_meta["regime"]]["label"]
+    rec["regime_guidance"] = guidance
+    rec["disclosure"] = st_meta["disclosure"]
+    rec["statutory_rate"] = st_meta["statutory_rate"]
+    rec["redemption_period"] = st_meta["redemption_period"]
+
+    # Grade summary
+    risk_flags = []
+    f_up = rec["fema"].upper()
+    if any(z in f_up for z in ("ZONE AE", "ZONE A ", "ZONE VE", "ZONE AO")) or f_up.endswith("ZONE A"):
+        risk_flags.append(f"FEMA Flood ({rec['fema']})")
+    if rec["wetland"] and "NONE" not in rec["wetland"].upper() and "VERIFY" not in rec["wetland"].upper():
+        risk_flags.append(f"Wetland ({rec['wetland']})")
+    if not st_meta["disclosure"]:
+        risk_flags.append("Non-Disclosure State (Verify MLS/Zillow Comps)")
+    rec["risk_flags"] = risk_flags
+
+    if risk_flags and any("Flood" in f or "Wetland" in f for f in risk_flags):
+        rec["grade"] = "Grade C (Flood/Wetland Risk)"
+        rec["bid_decision"] = "Apply 25%–40% Risk Haircut"
+    elif rec["actual_val"] > 0:
+        rec["grade"] = f"Live GIS Verified ({REGIME_META[st_meta['regime']]['short']})"
+        rec["bid_decision"] = f"Run /comp for {REGIME_META[st_meta['regime']]['short']} Offer & Max Bid"
+    else:
+        rec["grade"] = f"Geocoded ({REGIME_META[st_meta['regime']]['short']})"
+        rec["bid_decision"] = "Verify County CAD Value & Run /comp"
+
+    rec["why_pick"] = guidance["bullets"][0] if guidance.get("bullets") else st_meta["key_notes"]
+
+    # Useful links
+    q_cad = urllib.parse.quote(f"{rec['county']} County {st_meta['name']} property assessor tax search")
+    q_tax = urllib.parse.quote(f"{rec['county']} County {st_meta['name']} delinquent tax sale")
+    rec["assessor_link"] = f"https://www.google.com/search?q={q_cad}"
+    rec["treasurer_link"] = f"https://www.google.com/search?q={q_tax}"
+    rec["google_maps_url"] = f"https://www.google.com/maps?q={rec['lat']},{rec['lon']}" if (rec["lat"] and rec["lon"]) else ""
+    rec["sos_url"] = st_meta["sos_url"]
+
+    return [rec]
+
+
+# ==============================================================================
+# 5. TELEGRAM HTML FORMATTERS (4 REGIMES, 50-STATE PLAYBOOKS & DOSSIERS)
+# ==============================================================================
+
+def get_states_by_regime(regime_key: str) -> List[Dict[str, Any]]:
+    return sorted(
+        [m for m in US_STATES_50.values() if m["regime"] == regime_key],
+        key=lambda x: x["name"],
+    )
+
+
+def format_all_50_states_overview_html() -> str:
+    esc = html.escape
+    liens = get_states_by_regime("tax_lien")
+    deeds = get_states_by_regime("tax_deed")
+    redeem = get_states_by_regime("redeemable_deed")
+    hybrid = get_states_by_regime("hybrid")
+    total_counties = sum(m["counties"] for m in US_STATES_50.values())
+    live_gis_states = sorted([m["code"] for m in US_STATES_50.values() if m["gis_tier"] in ("live_specialized", "live_statewide_gis")])
+    live_gis_counties = sum(US_STATES_50[c]["counties"] for c in live_gis_states)
+    nondisc = sorted([m["code"] for m in US_STATES_50.values() if not m["disclosure"]])
+
+    lines = [
+        "🇺🇸 <b>50-STATE / 3,143-COUNTY TAX SALE INTELLIGENCE HUB</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"🗺️ <b>Coverage:</b> <b>50 States + DC ({total_counties:,} Counties)</b>",
+        f"⚡ <b>FREE Live Parcel GIS APIs ({len(live_gis_states)} States / ~{live_gis_counties} Counties):</b> <code>{', '.join(live_gis_states)}</code>",
+        "🛰️ <b>All 3,143 Counties Live:</b> U.S. Census Geocoder + FEMA Flood + USFWS Wetlands + Skip-Trace + Zillow/Redfin Links",
+        "",
+        "📚 <b>BROWSE BY STATUTORY TAX SALE REGIME:</b>",
+        f"• 🟢 <code>/liens</code> — <b>Tax Lien States ({len(liens)})</b>: <code>{', '.join(x['code'] for x in liens)}</code>",
+        f"• 🔵 <code>/deeds</code> — <b>Pure Tax Deed States ({len(deeds)})</b>: <code>{', '.join(x['code'] for x in deeds)}</code>",
+        f"• 🟣 <code>/redeemable</code> — <b>Redeemable Deed States ({len(redeem)})</b>: <code>{', '.join(x['code'] for x in redeem)}</code>",
+        f"• 🟡 <code>/hybrid</code> — <b>Hybrid States ({len(hybrid)})</b>: <code>{', '.join(x['code'] for x in hybrid)}</code>",
+        "",
+        f"🔒 <b>Non-Disclosure States ({len(nondisc)}):</b> <code>{', '.join(nondisc)}</code> <i>(deed prices private — verify comps via MLS/Zillow)</i>",
+        "",
+        "💡 <b>HOW TO USE NATIONWIDE COMMANDS:</b>",
+        "• <code>/state TX</code> or <code>/state FL</code> or <code>/state NC</code> — Full State Tax Sale Playbook",
+        "• <code>/comp 1600 Congress Ave, Austin, TX 78701</code> — Nationwide Comp &amp; Regime Report",
+        "• <code>/comp 222 W Hargett St, Raleigh, NC 27601</code> — Live NC OneMap GIS + Comps + Contact",
+        "• <code>/comp 2 E Main St, Madison, WI 53703</code> — Live WI Statewide GIS + Comps",
+        "• <code>/comp 125 W State St, Trenton, NJ 08608</code> — Live NJGIN Recorded Deed Sales!",
+        "• <code>/contact &lt;Any U.S. Address or APN&gt;</code> — Owner Contact &amp; Skip-Trace",
+    ]
+    return "\n".join(lines)
+
+
+def format_states_by_regime_html(regime_key: str) -> str:
+    esc = html.escape
+    rm = REGIME_META[regime_key]
+    states = get_states_by_regime(regime_key)
+    tot_c = sum(s["counties"] for s in states)
+
+    lines = [
+        f"{rm['emoji']} <b>{esc(rm['label'].upper())} ({len(states)} Jurisdictions | {tot_c:,} Counties)</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"<i>{esc(rm['tagline'])}</i>",
+        "",
+    ]
+    for s in states:
+        gis_badge = "⚡LIVE GIS" if s["gis_tier"] in ("live_specialized", "live_statewide_gis") else "🛰️Geo+FEMA"
+        disc_badge = "" if s["disclosure"] else " 🔒Non-Disc"
+        lines.append(
+            f"• <b>{esc(s['name'])} (<code>{s['code']}</code>)</b> [{s['counties']} co | {gis_badge}{disc_badge}]\n"
+            f"  💰 {esc(s['statutory_rate'])} | ⏳ {esc(s['redemption_period'])}"
+        )
+
+    lines.extend([
+        "",
+        "💡 <i>Send</i> <code>/state &lt;ST&gt;</code> <i>(e.g.</i> <code>/state TX</code><i>,</i> <code>/state NC</code><i>,</i> <code>/state FL</code><i>) for full rules, platforms &amp; live lookups!</i>",
+        "🔀 <i>Switch Regimes:</i> <code>/liens</code> | <code>/deeds</code> | <code>/redeemable</code> | <code>/hybrid</code> | <code>/states</code>",
+    ])
+    return "\n".join(lines)
+
+
+def format_state_card_html(state_code: str) -> str:
+    esc = html.escape
+    st = US_STATES_50.get(state_code.upper())
+    if not st:
+        return "❌ Unknown U.S. state. Try <code>/state TX</code>, <code>/state FL</code>, <code>/state NC</code>, or <code>/states</code>."
+
+    rm = REGIME_META[st["regime"]]
+    gis_ep = STATEWIDE_GIS_ENDPOINTS.get(st["code"]) or {}
+    gis_map = {
+        "live_specialized": "⚡ Deep Specialized Live Engine + County GIS + Trap Detector",
+        "live_statewide_gis": f"⚡ FREE Live Statewide Parcel GIS API ({gis_ep.get('name', 'Statewide GIS')})",
+        "nationwide_geocoder": "🛰️ Live Census Geocoder (All Counties) + FEMA Flood + NWI Wetlands + Realie API Hook",
+    }
+    disc_txt = "🔓 Disclosure State (Public Recorded Sale Prices)" if st["disclosure"] else "🔒 NON-DISCLOSURE State (Deed Prices Private — Verify MLS/Zillow!)"
+
+    lines = [
+        f"{rm['emoji']} <b>{esc(st['name'].upper())} ({st['code']}) — {esc(rm['short'].upper())} PLAYBOOK</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"🏛️ <b>Counties / Jurisdictions:</b> <b>{st['counties']}</b>",
+        f"⚖️ <b>Statutory Regime:</b> <b>{esc(rm['label'])}</b> (<code>{rm['command']}</code>)",
+        f"📊 <b>Price Disclosure:</b> {disc_txt}",
+        f"📡 <b>Live Bot Data Feed:</b> {esc(gis_map[st['gis_tier']])}",
+        "",
+        "📜 <b>STATUTORY TAX SALE RULES:</b>",
+        f"• 💰 <b>Interest / Penalty:</b> <b>{esc(st['statutory_rate'])}</b>",
+        f"• ⏳ <b>Redemption Period:</b> <b>{esc(st['redemption_period'])}</b>",
+        f"• 🔨 <b>Bidding Method:</b> {esc(st['bidding_method'])}",
+        f"• 🌐 <b>Auction Platforms:</b> {esc(st['platforms'])}",
+        f"• 🛡️ <b>Title Clearance:</b> <i>{esc(st['quiet_title'])}</i>",
+        "",
+        f"🧠 <b>INVESTOR STRATEGY NOTES:</b>\n<i>{esc(st['key_notes'])}</i>",
+        "",
+        f"🔗 <a href=\"{esc(st['sos_url'])}\">{esc(st['name'])} Secretary of State LLC Lookup</a>",
+        f"💡 <i>Query any {st['code']} property live:</i> <code>/comp &lt;Street Address, City, {st['code']}&gt;</code>",
+    ]
+    return "\n".join(lines)
+
+
+def format_nationwide_dossier_html(d: Dict[str, Any]) -> str:
+    """Render a crisp Telegram HTML Dossier for any parcel resolved by nationwide_engine."""
+    esc = html.escape
+    st = str(d.get("state") or "US").upper()
+    st_meta = US_STATES_50.get(st, {})
+    rm = REGIME_META.get(st_meta.get("regime", "tax_deed"), REGIME_META["tax_deed"])
+
+    county = str(d.get("county") or "County").upper()
+    apn = str(d.get("parcel") or "N/A")
+    situs = str(d.get("situs_address") or "See County Assessor")
+    city = str(d.get("city") or "")
+    zcode = str(d.get("zip") or "")
+    full_addr = ", ".join(p for p in [situs, city, f"{st} {zcode}".strip()] if p)
+    owner = str(d.get("owner") or "See County Assessor")
+    mailing = str(d.get("mailing_address") or "See County Assessor")
+    act = float(d.get("actual_val") or 0.0)
+    lnd = float(d.get("land_val") or 0.0)
+    imp = float(d.get("imp_val") or 0.0)
+    billed = float(d.get("total_billed") or 0.0)
+    sp = float(d.get("sale_price") or 0.0)
+    sd = str(d.get("sale_date") or "")
+    ac = float(d.get("acres") or 0.0)
+    fema = str(d.get("fema") or "Verify")
+    wet = str(d.get("wetland") or "None")
+    guidance = d.get("regime_guidance") or build_regime_decision_guidance(st, act, fema, wet)
+
+    lines = [
+        f"{rm['emoji']} <b>{esc(county)} COUNTY, {esc(st)} — {esc(rm['short'].upper())} DOSSIER</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"📍 <b>Location:</b> <code>{esc(full_addr)}</code>",
+        f"🏷️ <b>APN / Parcel ID:</b> <code>{esc(apn)}</code> | <b>Size:</b> <b>{ac:.3f} ac</b> ({esc(str(d.get('dims_ft') or 'See Plat'))})",
+        f"📡 <b>Live Source:</b> <i>{esc(str(d.get('data_source') or 'Nationwide GIS'))}</i>",
+        f"🛰️ <b>FEMA Flood:</b> <code>{esc(fema)}</code> | <b>Wetland:</b> <code>{esc(wet)}</code>",
+        f"👤 <b>Owner:</b> <code>{esc(owner)}</code>" + (" <i>(Absentee!)</i>" if d.get("is_absentee") else ""),
+    ]
+    if mailing and mailing != "See County Assessor":
+        lines.append(f"📬 <b>Mailing:</b> <code>{esc(mailing)}</code>")
+
+    lines.append("")
+    lines.append("💰 <b>VALUATION &amp; TAX METRICS:</b>")
+    if act > 0:
+        lines.append(f"• <b>Est. Value:</b> <b>${act:,.0f}</b> (Land ${lnd:,.0f} | Imp ${imp:,.0f})")
+    else:
+        lines.append("• <b>Est. Value:</b> <i>Check County CAD/Assessor link below (or set REALIE_API_KEY)</i>")
+    if billed > 0:
+        lines.append(f"• <b>Annual Tax Billed:</b> <b>${billed:,.2f}</b>")
+    if sp > 0:
+        lines.append(f"• <b>Last Recorded Sale:</b> <b>${sp:,.0f}</b> ({esc(sd or 'Recorded')})")
+
+    lines.extend([
+        "",
+        f"⚖️ <b>{esc(st_meta.get('name', st).upper())} STATUTORY PLAYBOOK ({esc(rm['short'])}):</b>",
+        f"• <b>Rate / Penalty:</b> <b>{esc(st_meta.get('statutory_rate', 'N/A'))}</b> | <b>Redemption:</b> <b>{esc(st_meta.get('redemption_period', 'N/A'))}</b>",
+        f"• <b>Disclosure:</b> {esc(guidance.get('disclosure_label', ''))}",
+    ])
+    for b in (guidance.get("bullets") or [])[:3]:
+        lines.append(f"• <i>{esc(b)}</i>")
+
+    links_row = []
+    if d.get("google_maps_url"):
+        links_row.append(f"<a href=\"{esc(d['google_maps_url'])}\">Google Maps</a>")
+    if d.get("assessor_link"):
+        links_row.append(f"<a href=\"{esc(d['assessor_link'])}\">County Assessor</a>")
+    if d.get("sos_url"):
+        links_row.append(f"<a href=\"{esc(d['sos_url'])}\">{st} SOS LLC</a>")
+    if links_row:
+        lines.append("")
+        lines.append("🔗 " + " | ".join(links_row))
+
+    q_hint = full_addr if apn in ("N/A", "See County CAD/Assessor") else f"{st} {apn}"
+    lines.append(f"💡 <i>Next:</i> <code>/comp {esc(q_hint)}</code> | <code>/contact {esc(q_hint)}</code> | <code>/state {st}</code>")
+    return "\n".join(lines)

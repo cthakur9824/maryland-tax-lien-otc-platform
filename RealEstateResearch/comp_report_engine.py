@@ -46,6 +46,12 @@ from skip_trace_engine import (
     get_owner_contact_intel,
     format_contact_section_telegram_html,
 )
+from nationwide_engine import (
+    fetch_statewide_gis_comps,
+    build_regime_decision_guidance,
+    search_nationwide_property,
+    STATEWIDE_GIS_ENDPOINTS,
+)
 from tax_lien_checker import inspect_property_tax_status
 
 BRAND_NAME = os.environ.get("COMPANY_BRAND_NAME", "Landsswap LLC")
@@ -168,6 +174,11 @@ def _resolve_subject_parcel(raw_query: str) -> Optional[Dict[str, Any]]:
         ms_hits = search_parcel_intelligent(q)
         if ms_hits:
             return _normalize_multistate_subject(ms_hits[0])
+
+    # 4. Universal 50-State / 3,143-County Nationwide Geocoder + Live Statewide GIS fallback
+    nw_hits = search_nationwide_property(q)
+    if nw_hits:
+        return _normalize_multistate_subject(nw_hits[0])
 
     return None
 
@@ -755,13 +766,15 @@ def generate_comp_report(raw_query: str) -> Optional[Dict[str, Any]]:
         comp_bundle = _fetch_md_radius_comps(subj)
     elif state == "AR":
         comp_bundle = _fetch_ar_radius_comps(subj)
+    elif state in ("NC", "WI", "NJ", "MN"):
+        comp_bundle = fetch_statewide_gis_comps(subj)
     else:
         comp_bundle = {
             "sold_comps": [],
             "assessed_comps": [],
             "nearby_homes": [],
             "radius_miles": 1.0,
-            "source": f"{subj['county']} County, {state} Live GIS",
+            "source": subj.get("raw_source") or f"{subj['county']} County, {state} Live GIS",
         }
 
     # Optional nationwide Realie.ai deed comps if API key configured
@@ -771,6 +784,12 @@ def generate_comp_report(raw_query: str) -> Optional[Dict[str, Any]]:
         comp_bundle["source"] += " + Realie.ai Nationwide Deeds"
 
     pricing = compute_valuation_and_offers(subj, comp_bundle)
+    regime_guidance = build_regime_decision_guidance(
+        state,
+        county_val=float(subj.get("county_val") or 0.0),
+        fema=str(subj.get("fema") or ""),
+        wetland=str(subj.get("wetland") or ""),
+    )
     ext_links = _build_external_comp_links(subj["city"], subj["state"], subj["zip"], subj["lat"], subj["lon"])
     contact_intel = get_owner_contact_intel(
         owner_name=subj.get("owner", ""),
@@ -785,11 +804,14 @@ def generate_comp_report(raw_query: str) -> Optional[Dict[str, Any]]:
         offer_amount=float(pricing.get("seller_opening_offer") or 0.0),
     )
 
-    q_param = urllib.parse.quote(subj["apn"] if subj["apn"] != "N/A" else raw_query.strip(), safe="")
-    if state in ("AR", "IL", "CO", "IN") and subj["county"] and subj["state"] != "MD":
-        # Preserve unambiguous query token
-        q_token = subj["apn"] if (state == "AR" or re.search(r"\d", subj["apn"])) else raw_query.strip()
-        q_param = urllib.parse.quote(q_token, safe="")
+    apn_clean = str(subj.get("apn") or "").strip()
+    apn_usable = bool(apn_clean and apn_clean not in ("N/A", "See County CAD/Assessor"))
+    if state in ("MD", "AR", "IL", "CO") and apn_usable:
+        q_token = apn_clean if (state in ("MD", "AR") or re.search(r"\d", apn_clean)) else raw_query.strip()
+    else:
+        # Preserve full address / state token for all other states so share links always resolve unambiguously
+        q_token = raw_query.strip()
+    q_param = urllib.parse.quote(q_token, safe="")
 
     base_url = get_public_base_url()
     share_links = {
@@ -805,6 +827,7 @@ def generate_comp_report(raw_query: str) -> Optional[Dict[str, Any]]:
         "subject": subj,
         "comps": comp_bundle,
         "pricing": pricing,
+        "regime": regime_guidance,
         "contact": contact_intel,
         "external_links": ext_links,
         "share_links": share_links,
@@ -868,6 +891,17 @@ def format_comp_telegram_html(report: Dict[str, Any]) -> str:
                 f"{idx}. <code>{esc(cp['address'][:28])}</code> — <b>${cp['price']:,.0f}</b> "
                 f"({cp['acres']:.2f} ac | {cp['distance_mi']:.2f} mi | {esc(cp['sale_date'])})"
             )
+
+    reg = report.get("regime")
+    if reg:
+        lines.extend([
+            "",
+            f"{reg.get('regime_emoji', '⚖️')} <b>STATE TAX SALE REGIME — {esc(reg.get('state_name', s['state']).upper())} ({esc(reg.get('regime_label', ''))}):</b>",
+            f"• <b>Rate/Penalty:</b> <b>{esc(reg.get('statutory_rate', 'N/A'))}</b> | <b>Redemption:</b> <b>{esc(reg.get('redemption_period', 'N/A'))}</b>",
+            f"• <b>Disclosure:</b> {esc(reg.get('disclosure_label', ''))}",
+        ])
+        for rb in (reg.get("bullets") or [])[:2]:
+            lines.append(f"• <i>{esc(rb)}</i>")
 
     contact = report.get("contact")
     if contact:
@@ -1043,6 +1077,23 @@ def render_comp_report_html(report: Dict[str, Any], view: str = "investor") -> s
         </div>
         """
 
+    # State Statutory Tax Sale Playbook Card — STRICTLY INTERNAL ONLY (view == "investor")!
+    regime_html = ""
+    reg = report.get("regime")
+    if reg and view == "investor":
+        rb_items = "".join(f"<li>{esc(b)}</li>" for b in (reg.get("bullets") or []))
+        regime_html = f"""
+        <div class="card">
+          <h2>{reg.get('regime_emoji', '⚖️')} State Tax Sale Regime — {esc(reg.get('state_name', s['state']))} ({esc(reg.get('regime_label', ''))})</h2>
+          <div class="grid">
+            <div class="kv"><div class="k">Statutory Rate / Penalty</div><div class="v">{esc(reg.get('statutory_rate', 'N/A'))}</div><div class="sub">{esc(reg.get('bidding_method', ''))}</div></div>
+            <div class="kv"><div class="k">Redemption Window</div><div class="v">{esc(reg.get('redemption_period', 'N/A'))}</div><div class="sub">{esc(reg.get('disclosure_label', ''))}</div></div>
+            <div class="kv"><div class="k">Primary Auction Platforms</div><div class="v" style="font-size:.9rem">{esc(reg.get('platforms', 'County'))}</div><div class="sub">{esc(reg.get('quiet_title', '')[:90])}</div></div>
+          </div>
+          <ul class="clean-list" style="margin-top:10px;font-size:.88rem;color:#cbd5e1;">{rb_items}</ul>
+        </div>
+        """
+
     # Risk Flags & Owner Lead Contact Card — STRICTLY INTERNAL ONLY (view == "investor")!
     # NEVER expose owner personal phones, emails, or skip-trace details on buyer or seller share links!
     flags_html = ""
@@ -1185,6 +1236,7 @@ function copyLink(url, btn) {{
     </div>
   </div>
 
+  {regime_html}
   {contact_html}
   {adj_html}
   {flags_html}

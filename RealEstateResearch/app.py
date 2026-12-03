@@ -26,6 +26,7 @@ from multi_state_parcel_engine import (
 )
 from illinois_parcel_engine import IL_COUNTIES_31
 from arkansas_parcel_engine import AR_COUNTIES_75
+from nationwide_engine import US_STATES_50, REGIME_META, get_states_by_regime, normalize_state_code
 from comp_report_engine import generate_comp_report, render_comp_report_html
 from otc_manager import (
     import_otc_file,
@@ -767,6 +768,39 @@ class LivePlatformHandler(BaseHTTPRequestHandler):
             self._send_json({"state": "AR", "total_counties": len(out), "live_api_count": len(out), "counties": out})
             return
 
+        if path == "/api/states":
+            qs = urllib.parse.parse_qs(parsed.query)
+            regime_filter = (qs.get("regime") or [""])[0].strip().lower()
+            state_filter = normalize_state_code((qs.get("state") or [""])[0].strip())
+            if state_filter:
+                st_obj = US_STATES_50[state_filter]
+                self._send_json({"status": "ok", "state": st_obj, "regime_meta": REGIME_META[st_obj["regime"]]})
+                return
+            if regime_filter in REGIME_META:
+                st_list = get_states_by_regime(regime_filter)
+                self._send_json({
+                    "status": "ok",
+                    "regime": regime_filter,
+                    "regime_meta": REGIME_META[regime_filter],
+                    "count": len(st_list),
+                    "total_counties": sum(x["counties"] for x in st_list),
+                    "states": st_list,
+                })
+                return
+            grouped = {rk: [x["code"] for x in get_states_by_regime(rk)] for rk in REGIME_META}
+            live_gis = sorted([c for c, m in US_STATES_50.items() if m["gis_tier"] in ("live_specialized", "live_statewide_gis")])
+            self._send_json({
+                "status": "ok",
+                "total_jurisdictions": len(US_STATES_50),
+                "total_counties": sum(m["counties"] for m in US_STATES_50.values()),
+                "live_free_gis_states": live_gis,
+                "live_free_gis_counties": sum(US_STATES_50[c]["counties"] for c in live_gis),
+                "regimes": REGIME_META,
+                "by_regime": grouped,
+                "states": sorted(US_STATES_50.values(), key=lambda x: x["name"]),
+            })
+            return
+
         if path == "/comp":
             qs = urllib.parse.parse_qs(parsed.query)
             q = (qs.get("q") or [""])[0].strip()
@@ -810,9 +844,10 @@ class LivePlatformHandler(BaseHTTPRequestHandler):
                 self._send_json({"status": "not_found", "query": q}, 404)
                 return
             if view in ("buyer", "seller"):
-                # Strip private skip-trace / contact info on public share API calls
+                # Strip private skip-trace / contact info & internal tax-sale strategy on public share API calls
                 safe_rep = dict(report)
                 safe_rep.pop("contact", None)
+                safe_rep.pop("regime", None)
                 self._send_json({"status": "ok", "view": view, "report": safe_rep})
                 return
             self._send_json({"status": "ok", "view": "investor", "report": report})
@@ -1121,7 +1156,19 @@ def render_multistate_parcel_dossier_html(d: dict) -> str:
             "<strong>0-Day Post-Sale Redemption</strong> (effective July 2023) | Watch SID/POA &amp; City Mowing Liens!"
         )
     else:
-        stat_banner = f"<strong>{esc(state)} STATUTORY PROFILE:</strong> Grade <strong>{esc(grade)}</strong> — {esc(decision)}"
+        st_m = US_STATES_50.get(state)
+        if st_m:
+            rm_m = REGIME_META[st_m["regime"]]
+            disc_lbl = "Disclosure" if st_m["disclosure"] else "Non-Disclosure"
+            stat_banner = (
+                f"<strong>{esc(st_m['name'].upper())} — {esc(rm_m['label'].upper())} ({disc_lbl}):</strong> "
+                f"Rate: <strong>{esc(st_m['statutory_rate'])}</strong> | "
+                f"Redemption: <strong>{esc(st_m['redemption_period'])}</strong> | "
+                f"FEMA: <strong>{esc(str(d.get('fema') or 'Verify'))}</strong> | "
+                f"Wetland: <strong>{esc(str(d.get('wetland') or 'None'))}</strong>"
+            )
+        else:
+            stat_banner = f"<strong>{esc(state)} STATUTORY PROFILE:</strong> Grade <strong>{esc(grade)}</strong> — {esc(decision)}"
 
     btns = []
     q_comp = urllib.parse.quote(pin if pin != "N/A" else situs, safe="")

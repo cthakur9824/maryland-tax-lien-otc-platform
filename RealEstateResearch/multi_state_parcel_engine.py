@@ -28,6 +28,14 @@ from arkansas_parcel_engine import (
     format_arkansas_county_card_html,
     format_arkansas_overview_html,
 )
+from nationwide_engine import (
+    US_STATES_50,
+    STATEWIDE_GIS_ENDPOINTS,
+    detect_us_state_from_query,
+    search_nationwide_property,
+    format_nationwide_dossier_html,
+    normalize_state_code,
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 RAW_DIR = os.path.join(BASE_DIR, "raw")
@@ -725,6 +733,11 @@ def parse_query_intent(raw_query):
     elif not state_hint and (is_illinois_pin_pattern(q) or has_il_marker):
         state_hint = "IL"
         q = re.sub(r'^(?:IL|Illinois)\b|\b(?:IL|Illinois)$', '', q, flags=re.I).strip(" ,;-")
+    elif not state_hint and not has_md_marker:
+        # 4. Detect ANY of the 50 U.S. States + DC (e.g. "Austin, TX", "NC 170349", "Madison, WI", "Trenton, NJ")
+        nw_st = detect_us_state_from_query(raw_query)
+        if nw_st and nw_st != "MD":
+            state_hint = nw_st
 
     # Strip trailing/leading state code if county was matched
     if county_hint:
@@ -877,6 +890,12 @@ def search_parcel_intelligent(raw_query, county_override=None):
             for gh in gis_hits:
                 matches.append(grade_and_finalize_record(gh))
 
+    # 4. 50-State / 3,143-County Nationwide Fallback (7 Free Statewide GIS APIs + Census Geocoder + FEMA/NWI + Realie)
+    if not matches and state_hint and state_hint in US_STATES_50 and state_hint not in ("MD", "AR", "IL"):
+        nw_hits = search_nationwide_property(raw_query, state_override=state_hint)
+        if nw_hits:
+            return nw_hits
+
     return matches
 
 
@@ -887,6 +906,8 @@ def format_parcel_dossier_html(d):
         return format_arkansas_dossier_html(d)
     if state == "IL":
         return format_illinois_dossier_html(d)
+    if d.get("regime_guidance") or (state not in ("CO", "MD", "AR", "IL") and not (state == "IN" and d.get("sale_no"))):
+        return format_nationwide_dossier_html(d)
     county = (d.get("county") or "Unknown").upper()
     parcel = html.escape(str(d.get("parcel") or "N/A"))
     state_pid = html.escape(str(d.get("state_parcel_id") or d.get("pin") or d.get("apn_pin") or ""))
@@ -1094,10 +1115,13 @@ def format_all_counties_overview_html():
         "🌽 <b>Illinois 31-County Tax Lien Engine</b> (<code>/il</code>) — <b>22 Live API + 9 Portal Counties</b>",
         "   🟢 Live API: Cook, DuPage, Lake, Kane, Will, McHenry, Kendall, Peoria, Tazewell, Rock Island, St. Clair, Madison, McLean, LaSalle, Macon, DeKalb, Grundy, Adams, Boone, Henry, Vermilion, Whiteside",
         "🦀 <b>Maryland Statewide SDAT &amp; County OTC</b> (24 Jurisdictions)",
+        "🇺🇸 <b>50-State / 3,143-County Nationwide Tax Sale Engine</b> (<code>/states</code>)",
+        "   ⚡ <b>7 Additional FREE Live Statewide GIS APIs:</b> <code>NC</code> (100 co), <code>WI</code> (72 co), <code>NJ</code> (21 co + Recorded Sales!), <code>MN</code> (87 co), <code>IN</code> (92 co), <code>WV</code> (55 co), <code>VA</code> (133 co)",
+        "   📚 <b>Browse by Statutory Regime:</b> <code>/liens</code> (Tax Lien) | <code>/deeds</code> (Pure Tax Deed) | <code>/redeemable</code> (Redeemable Deed) | <code>/hybrid</code> (Hybrid) | <code>/state &lt;ST&gt;</code>",
         "",
         "💡 <b>How Intelligent Search Works:</b>",
         "• Send any Parcel ID directly — <b>AR APN</b> (<code>930-22597-000</code>, <code>888-00040-000</code>, <code>4400-08110-0000</code>), <b>IL PIN</b> (<code>33-31-402-022-0000</code>), <b>CO</b> (<code>R017432</code>), or <b>IN</b> (<code>25-12-19-200-001.012-004</code>).",
-        "• Or specify County + Parcel (e.g. <code>/ar 930-22597-000</code>, <code>/sharp 888-00040-000</code>, <code>/cook 33-31-402-022-0000</code>, <code>Conejos R017432</code>).",
+        "• Or send ANY U.S. street address in all 50 states (e.g. <code>/comp 222 W Hargett St, Raleigh, NC 27601</code> or <code>/comp 1600 Congress Ave, Austin, TX 78701</code>).",
         "• Drop any new County <code>.xlsx</code> / <code>.csv</code> / <code>.pdf</code> export into chat to auto-index immediately!"
     ])
     return "\n".join(lines)

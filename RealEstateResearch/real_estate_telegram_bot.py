@@ -66,6 +66,15 @@ from skip_trace_engine import (
     get_owner_contact_intel,
     format_standalone_contact_telegram_html,
 )
+from nationwide_engine import (
+    US_STATES_50,
+    normalize_state_code,
+    search_nationwide_property,
+    format_all_50_states_overview_html,
+    format_states_by_regime_html,
+    format_state_card_html,
+    format_nationwide_dossier_html,
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -771,10 +780,10 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
             send_telegram_message(
                 BOT_TOKEN,
                 DEFAULT_CHAT_ID,
-                "🚀 <b>Multi-State Real Estate &amp; Tax Lien Intelligence Bot Online!</b>\n"
-                "• <b>Active Jurisdictions:</b> 💎 <b>Arkansas 75 Counties</b> (<code>/ar</code>) | 🌽 <b>Illinois 31 Counties</b> (<code>/il</code>) | 🏔️ <b>Colorado</b> (<code>/conejos</code>, <code>/gilpin</code>, <code>/gunnison</code>) | 🏛️ <b>Indiana</b> (<code>/fulton</code>) | 🦀 <b>Maryland SDAT &amp; OTC</b>\n"
-                "• <b>NEW — Shareable Comp &amp; Offer Generator:</b> Send <code>/comp &lt;Address or APN&gt;</code> (e.g. <code>/comp 930-22597-000</code> or <code>/comp 3809 Chestnut Grove Rd</code>) for live GIS comps, Seller MAO, Buyer Price &amp; shareable Buyer/Seller links!\n"
-                "• Send <code>/ar</code>, <code>/il</code>, or <code>/counties</code> for all active databases."
+                "🚀 <b>50-State Real Estate &amp; Tax Sale Intelligence Bot Online!</b>\n"
+                "• <b>🇺🇸 ALL 50 STATES (3,143 Counties) Categorized by Regime:</b> 🟢 <code>/liens</code> (Tax Lien) | 🔵 <code>/deeds</code> (Pure Tax Deed) | 🟣 <code>/redeemable</code> (Redeemable Deed) | 🟡 <code>/hybrid</code> | <code>/states</code> | <code>/state TX</code>\n"
+                "• <b>⚡ 11 States / 700+ Counties FREE Live Parcel GIS:</b> <code>MD, AR, IL, CO, NC, WI, NJ (+Sales!), MN, IN, WV, VA</code> + All 3,143 Counties live via Census Geocoder + FEMA + NWI!\n"
+                "• <b>📊 Comp Reports + Owner Skip-Trace:</b> <code>/comp &lt;Any U.S. Address or APN&gt;</code> &amp; <code>/contact &lt;Address or APN&gt;</code>"
             )
         except Exception as e:
             print(f"Startup notification notice: {e}")
@@ -875,38 +884,63 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
 
                 if cmd in ["/start", "/help"]:
                     help_txt = (
-                        "🏛 *MULTI-STATE REAL ESTATE & TAX LIEN INTELLIGENCE BOT*\n\n"
-                        "Send me any Parcel ID directly — **Arkansas APN** (`930-22597-000`, `888-00040-000`, `4400-08110-0000`), **Illinois PIN** (`33-31-402-022-0000`, `06-15-117-021`), **Colorado** (`R017432`, `R074851`), **Indiana** (`25-12-19-200-001.012-004`), or **Maryland** address/APN!\n\n"
-                        "*Automated Comp Report, Skip-Trace & Shareable Link Commands:*\n"
-                        "• `/comp <Address or APN>` - 📊 *Live Free GIS Comps, Owner Contact/Skip-Trace, Seller MAO, Buyer Price & Shareable Buyer/Seller Web Links!*\n"
+                        "🏛 *50-STATE REAL ESTATE & TAX SALE INTELLIGENCE BOT*\n\n"
+                        "Send ANY U.S. street address (all 50 states / 3,143 counties) OR any Parcel ID — **AR APN** (`930-22597-000`), **IL PIN** (`33-31-402-022-0000`), **CO** (`R017432`), **MD** SDAT, **NC/WI/NJ/MN/IN/WV/VA**!\n\n"
+                        "*🇺🇸 50-State Tax Sale Regime Directories:*\n"
+                        "• `/states` - 🇺🇸 *50-State / 3,143-County Master Hub (11 Free Live GIS States + Disclosure Map)*\n"
+                        "• `/liens` - 🟢 *Tax Lien States (15 + DC: FL, MD, IL, NJ, AZ, CO, IN, IA, WV, etc.)*\n"
+                        "• `/deeds` - 🔵 *Pure Tax Deed States (18: AR, NC, VA, WI, MN, CA, MI, NV, WA, etc.)*\n"
+                        "• `/redeemable` - 🟣 *Redeemable Tax Deed States (8: TX 25%/50%, GA 20%, TN 12%, DE, CT, etc.)*\n"
+                        "• `/hybrid` - 🟡 *Hybrid States (9: PA, OH, SC, AL, LA, MO, NY, OK, MA)*\n"
+                        "• `/state <ST>` or `/<st> [Address/APN]` - 📜 *State Statutory Playbook OR Live Property Lookup (e.g. `/state TX`, `/nc 222 W Hargett St, Raleigh`, `/nj 125 W State St, Trenton`, `/fl`)*\n\n"
+                        "*📊 Automated Comp Report, Skip-Trace & Shareable Link Commands:*\n"
+                        "• `/comp <Any U.S. Address or APN>` - 📊 *Live Free GIS Comps, State Regime Rules, Owner Contact/Skip-Trace, Seller MAO, Buyer Price & Shareable Buyer/Seller Web Links!*\n"
                         "• `/contact <Address or APN>` (or `/skip`) - 📞 *Pull Owner Phone, Email (Tracerfy), Mailing Addr, SOS LLC Links & Copy-Paste Offer SMS!*\n"
                         "• `/comp save <Address or APN>` - 💾 *Generate Comp Report AND save directly to Obsidian Wiki*\n\n"
-                        "*Arkansas 75-County Live GIS, COSL & Trap Detector Commands:*\n"
-                        "• `/ar` or `/arkansas` - 💎 *View Arkansas 75-County Statewide Live GIS, FEMA/NWI & Auto Trap Detector*\n"
-                        "• `/<county> [APN or Street]` - 💎 *Query AR Counties live (e.g. `/sharp 888-00040-000`, `/vanburen 4400-08110-0000`, `/jefferson 930-22597-000`, `/phillips 703-03891-000`, `/mississippi 305-04011-000`, `/benton`, `/garland`, `/cleburne`, `/izard`)*\n\n"
-                        "*Illinois 31-County Live Tax Lien Commands:*\n"
-                        "• `/il` or `/illinois` - 🌽 *View All 31 Illinois Priority Counties (22 Live API + 9 Portal)*\n"
-                        "• `/<county> [PIN or Street]` - 🌽 *Query ANY of the 31 IL Counties directly (e.g. `/cook 33-31-402-022-0000`, `/dupage 06-15-117-021`, `/peoria 17-26-329-017`, `/tazewell 23-23-22-307-010`, `/stclair 21-35.0-300-010`, `/lake`, `/kane`, `/will`)*\n\n"
-                        "*Colorado & Indiana Tax Sale Commands:*\n"
-                        "• `/counties` - 🗺 *View All Active State & County Tax Sale Databases*\n"
-                        "• `/conejos [query]` - 🏔 *Conejos County, CO 2026 Tax Lien Parcels*\n"
-                        "• `/gilpin [query]` - 🏔 *Gilpin County, CO 2026 Tax Lien Parcels*\n"
-                        "• `/gunnison [query]` - 🏔 *Gunnison County, CO 2026 Tax Lien Parcels*\n"
-                        "• `/fulton [query]` - 🏛 *Fulton County, IN Sheriff Sale Parcels*\n"
-                        "• `/5k` or `/budget` - 🏔 *Gunnison County CO $5,000 Budget Bid Plan*\n\n"
-                        "*Maryland Property & Title Commands:*\n"
-                        "• `/lookup <address>` - Query SDAT, Zoning, Lot Size & Deed History\n"
-                        "• `/parcel <APN>` - Search directly by Account/Parcel ID (MD, IL, CO, IN)\n"
-                        "• `/title <address or APN>` - 📜 *Title Search, Chain of Title & Confluence Score*\n"
-                        "• `/tax <address or APN>` - Inspect county tax bill & OTC lien status\n"
-                        "• `/offer <address or APN>` - Calculate investor bidding & offer strategy\n"
-                        "• `/save <address or APN>` - Save dossier to Obsidian Real Estate Wiki\n"
-                        "• `/gradea` - 🏆 View all Grade A Title Confluence OTC Deals\n"
-                        "• `/deals [county]` - 💎 View top low-LTV OTC deals (e.g. `/deals Kent`)\n"
-                        "• `/sync` - 🔄 Automatically crawl Maryland county websites for updated OTC lists\n"
+                        "*💎 Deep County Engines (AR, IL, CO, IN, MD):*\n"
+                        "• `/ar` or `/<ar_county>` - 💎 *Arkansas 75 Counties Live GIS + Trap Detector (`/sharp`, `/vanburen`, `/jefferson`, `/phillips`, `/mississippi`, `/benton`, `/garland`)*\n"
+                        "• `/il` or `/<il_county>` - 🌽 *Illinois 31 Priority Counties (`/cook`, `/dupage`, `/lake`, `/kane`, `/will`, `/peoria`, `/stclair`)*\n"
+                        "• `/counties` - 🗺 *Active County Export Databases (`/conejos`, `/gilpin`, `/gunnison`, `/fulton`, `/5k`)*\n"
+                        "• `/lookup`, `/title`, `/tax`, `/offer`, `/save`, `/gradea`, `/deals`, `/sync` - 🦀 *Maryland SDAT, Title Search & OTC Suite*\n"
                         "• *Upload File* - 📎 Drop any `.csv`, `.xlsx`, or `.pdf` tax sale list into chat to auto-index!"
                     )
                     send_telegram_message(BOT_TOKEN, chat_id, help_txt)
+
+                elif cmd in ["/states", "/50states", "/usa", "/us"]:
+                    send_telegram_message(BOT_TOKEN, chat_id, format_all_50_states_overview_html())
+
+                elif cmd in ["/liens", "/taxliens", "/taxlien"]:
+                    send_telegram_message(BOT_TOKEN, chat_id, format_states_by_regime_html("tax_lien"))
+
+                elif cmd in ["/deeds", "/taxdeeds", "/taxdeed"]:
+                    send_telegram_message(BOT_TOKEN, chat_id, format_states_by_regime_html("tax_deed"))
+
+                elif cmd in ["/redeemable", "/redeem"]:
+                    send_telegram_message(BOT_TOKEN, chat_id, format_states_by_regime_html("redeemable_deed"))
+
+                elif cmd == "/hybrid":
+                    send_telegram_message(BOT_TOKEN, chat_id, format_states_by_regime_html("hybrid"))
+
+                elif cmd == "/state":
+                    if not args:
+                        send_telegram_message(BOT_TOKEN, chat_id, format_all_50_states_overview_html())
+                    else:
+                        # Check if args is purely a state name/code (e.g. "/state TX" or "/state North Carolina")
+                        pure_st = normalize_state_code(args)
+                        if pure_st:
+                            send_telegram_message(BOT_TOKEN, chat_id, format_state_card_html(pure_st))
+                        else:
+                            parts = args.split(maxsplit=1)
+                            st_try = normalize_state_code(parts[0])
+                            if st_try and len(parts) > 1:
+                                send_telegram_message(BOT_TOKEN, chat_id, f"🇺🇸 <i>Querying live {US_STATES_50[st_try]['name']} ({st_try}) GIS &amp; FEMA/NWI for:</i> <code>{parts[1]}</code>...")
+                                nw_hits = search_nationwide_property(parts[1], state_override=st_try)
+                                if nw_hits:
+                                    send_telegram_message(BOT_TOKEN, chat_id, format_nationwide_dossier_html(nw_hits[0]))
+                                else:
+                                    send_telegram_message(BOT_TOKEN, chat_id, f"❌ Could not locate <code>{parts[1]}</code> in <b>{US_STATES_50[st_try]['name']}</b>.\n• <i>Tip: Include street + city + state (e.g. <code>/state {st_try} 100 Main St, City, {st_try}</code>).</i>")
+                            else:
+                                send_telegram_message(BOT_TOKEN, chat_id, f"❌ Unrecognized state <code>{args}</code>. Try <code>/state TX</code>, <code>/state FL</code>, <code>/state NC</code>, or <code>/states</code>.")
 
                 elif cmd == "/counties":
                     send_telegram_message(BOT_TOKEN, chat_id, format_all_counties_overview_html())
@@ -1131,6 +1165,32 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                                     send_telegram_message(BOT_TOKEN, chat_id, format_parcel_dossier_html(gip))
                             else:
                                 send_telegram_message(BOT_TOKEN, chat_id, f"❌ No Gilpin County 2026 tax lien parcel found matching `{args}`.")
+
+                elif cmd.startswith("/") and len(cmd) == 3 and cmd[1:].upper() in US_STATES_50 and cmd not in ("/ar", "/il"):
+                    st_code = cmd[1:].upper()
+                    if not args:
+                        send_telegram_message(BOT_TOKEN, chat_id, format_state_card_html(st_code))
+                    elif st_code == "MD":
+                        send_telegram_message(BOT_TOKEN, chat_id, f"🔍 *Searching Maryland SDAT for:* `{args}`...")
+                        results = search_maryland_property(args)
+                        if results:
+                            for prop in results[:2]:
+                                tax_res = inspect_property_tax_status(prop)
+                                send_telegram_message(BOT_TOKEN, chat_id, format_property_card(prop, tax_res))
+                        else:
+                            send_telegram_message(BOT_TOKEN, chat_id, f"❌ No Maryland property found matching `{args}`.")
+                    else:
+                        send_telegram_message(BOT_TOKEN, chat_id, f"🇺🇸 <i>Querying live {US_STATES_50[st_code]['name']} ({st_code}) GIS &amp; FEMA/NWI for:</i> <code>{args}</code>...")
+                        nw_hits = search_nationwide_property(args, state_override=st_code)
+                        if nw_hits:
+                            send_telegram_message(BOT_TOKEN, chat_id, format_nationwide_dossier_html(nw_hits[0]))
+                        else:
+                            send_telegram_message(
+                                BOT_TOKEN,
+                                chat_id,
+                                f"❌ Could not locate <code>{args}</code> in <b>{US_STATES_50[st_code]['name']}</b>.\n"
+                                f"• <i>Try a full street address (e.g. <code>/{st_code.lower()} 100 Main St, City</code>) or <code>/state {st_code}</code> for statutory rules.</i>"
+                            )
 
                 elif cmd == "/gradea":
                     send_telegram_message(BOT_TOKEN, chat_id, format_grade_a_summary())
