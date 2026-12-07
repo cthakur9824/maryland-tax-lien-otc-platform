@@ -500,24 +500,206 @@ def format_offer_analysis(prop: dict, tax_info: dict) -> str:
     return msg
 
 
-def format_grade_a_summary() -> str:
-    graded = load_graded_deals()
-    grade_a = [d for d in graded.get("grade_a", []) if float(d.get("ltv_pct", 999)) < 30.0]
-    grade_a.sort(key=lambda x: (float(x.get("ltv_pct", 999)), -float(x.get("total_assessed", 0))))
+GRADE_META = {
+    "A": {
+        "key": "grade_a",
+        "emoji": "🏆",
+        "label": "GRADE A",
+        "rule": "Title Confluence Score ≥ 90/100 (Cleanest Title Profile)",
+        "default_ltv_cap": 30.0,
+        "show_risk": False,
+    },
+    "B": {
+        "key": "grade_b",
+        "emoji": "🟢",
+        "label": "GRADE B",
+        "rule": "Title Confluence Score 75–89/100 (Good / Low-Risk Standard Title)",
+        "default_ltv_cap": None,
+        "show_risk": True,
+    },
+    "C": {
+        "key": "grade_c",
+        "emoji": "🟡",
+        "label": "GRADE C",
+        "rule": "Title Confluence Score 60–74/100 (Moderate Risk / Curative Needed)",
+        "default_ltv_cap": None,
+        "show_risk": True,
+    },
+    "D": {
+        "key": "grade_d",
+        "emoji": "🟠",
+        "label": "GRADE D",
+        "rule": "Title Confluence Score 40–59/100 (High Risk / Clouded Title)",
+        "default_ltv_cap": None,
+        "show_risk": True,
+    },
+    "F": {
+        "key": "grade_f",
+        "emoji": "🔴",
+        "label": "GRADE F",
+        "rule": "Title Confluence Score &lt; 40/100 (Severe Defect / Avoid)",
+        "default_ltv_cap": None,
+        "show_risk": True,
+    },
+}
 
-    msg = f"🏆 *GRADE A OTC TAX LIEN DEALS ({len(grade_a)} VIABLE PARCELS)*\n"
-    msg += f"_Title Confluence Score ≥ 90/100 & LTV < 30%_\n"
-    msg += f"━━━━━━━━━━━━━━━━━━━━━\n"
-    for idx, d in enumerate(grade_a[:15], start=1):
-        deed = d.get("current_deed", {})
-        msg += (
-            f"*{idx}. List #{d.get('list_no')}* | `{d.get('account_no')}`\n"
-            f"   📍 {d.get('address')}, {d.get('city')} ({d.get('zoning') or 'R5'})\n"
-            f"   💰 Assessed: **${float(d.get('total_assessed', 0)):,.0f}** | Lien: **${float(d.get('tax_lien_amount', 0)):,.2f}** (**{d.get('ltv_pct')}% LTV**)\n"
-            f"   📜 Score: **{d.get('title_score')} (A)** | Deed: `L.{deed.get('liber')}/F.{deed.get('folio')}`\n\n"
+
+def format_grade_overview_html() -> str:
+    """Summary scorecard of all Maryland Title Confluence OTC grades with clickable commands."""
+    graded = load_graded_deals()
+    total = 0
+    rows = []
+    for ltr in ("A", "B", "C", "D", "F"):
+        meta = GRADE_META[ltr]
+        items = graded.get(meta["key"], []) or []
+        lt30 = sum(1 for d in items if float(d.get("ltv_pct", 999) or 999) < 30.0)
+        total += len(items)
+        rows.append(
+            f"• {meta['emoji']} <code>/grade{ltr.lower()}</code> — <b>Grade {ltr}:</b> "
+            f"<b>{len(items)}</b> parcels (<i>{lt30} w/ LTV &lt; 30%</i>)"
         )
-    msg += f"💡 _Send `/parcel <Account#>` or `/title <Account#>` to inspect any parcel above._"
-    return msg
+    return "\n".join([
+        f"📊 <b>MARYLAND OTC TAX LIENS BY TITLE GRADE ({total} TOTAL)</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        *rows,
+        "",
+        "💡 <b>Filters &amp; Pagination Examples:</b>",
+        "• <code>/gradeb 2</code> — View page 2 (10 per page)",
+        "• <code>/gradea all</code> or <code>/gradeb all</code> — Full consolidated list",
+        "• <code>/gradeb low</code> — Only deals with LTV &lt; 30%",
+        "• <code>/gradeb Glen Burnie</code> — Filter by city / street / zoning",
+    ])
+
+
+def format_grade_summary(grade_letter: str = "A", args_str: str = "") -> str:
+    """
+    Render a formatted Telegram HTML list of Maryland OTC deals for Grade A, B, C, D, or F.
+    Supports optional arguments: page number ('2'), 'all', 'low' (LTV < 30%), or city/keyword filter.
+    """
+    esc = html.escape
+    ltr = str(grade_letter or "A").strip().upper()[:1]
+    if ltr not in GRADE_META:
+        return format_grade_overview_html()
+
+    meta = GRADE_META[ltr]
+    graded = load_graded_deals()
+    raw_items = list(graded.get(meta["key"], []) or [])
+    total_in_grade = len(raw_items)
+
+    tokens = (args_str or "").strip().split()
+    page = 1
+    show_all = False
+    low_ltv_only = (meta["default_ltv_cap"] is not None)
+    text_filters: List[str] = []
+
+    for tok in tokens:
+        tl = tok.lower()
+        if tl == "all":
+            show_all = True
+            low_ltv_only = False
+        elif tl in ("low", "ltv", "viable", "lowltv"):
+            low_ltv_only = True
+        elif tl.isdigit() and int(tl) >= 1:
+            page = int(tl)
+        else:
+            text_filters.append(tl)
+
+    kw_filter = " ".join(text_filters).strip()
+    items = raw_items
+    if low_ltv_only:
+        items = [d for d in items if float(d.get("ltv_pct", 999) or 999) < 30.0]
+    if kw_filter:
+        items = [
+            d for d in items
+            if kw_filter in f"{d.get('address', '')} {d.get('city', '')} {d.get('zoning', '')} {d.get('owner', '')} {d.get('account_no', '')} {d.get('list_no', '')}".lower()
+        ]
+
+    items.sort(key=lambda x: (float(x.get("ltv_pct", 999) or 999), -float(x.get("total_assessed", 0) or 0)))
+
+    if not items:
+        hint = f" (filter: <code>{esc(kw_filter)}</code>)" if kw_filter else ""
+        extra = f"\n• <i>Total Grade {ltr} before filters: {total_in_grade}. Try</i> <code>/grade{ltr.lower()} all</code>." if total_in_grade > 0 else ""
+        return (
+            f"{meta['emoji']} <b>{meta['label']} OTC TAX LIEN DEALS (0 MATCHING)</b>{hint}\n"
+            f"<i>{meta['rule']}</i>{extra}\n\n"
+            "🔀 <i>Switch:</i> <code>/gradea</code> | <code>/gradeb</code> | <code>/gradec</code> | <code>/graded</code> | <code>/grade</code>"
+        )
+
+    per_page = 10
+    total_matched = len(items)
+    total_pages = max(1, (total_matched + per_page - 1) // per_page)
+    if show_all:
+        start_idx = 0
+        end_idx = total_matched
+        page_label = f"All {total_matched}"
+    else:
+        page = min(page, total_pages)
+        start_idx = (page - 1) * per_page
+        end_idx = min(start_idx + per_page, total_matched)
+        page_label = f"{start_idx + 1}–{end_idx} of {total_matched}" + (f" (Page {page}/{total_pages})" if total_pages > 1 else "")
+
+    scope_tag = "LTV &lt; 30%" if low_ltv_only else "All LTVs"
+    if kw_filter:
+        scope_tag += f" · Filter: {esc(kw_filter)}"
+
+    lines = [
+        f"{meta['emoji']} <b>{meta['label']} OTC TAX LIEN DEALS ({total_matched} of {total_in_grade} PARCELS)</b>",
+        f"<i>{meta['rule']}</i>",
+        f"<i>Showing {page_label} • {scope_tag} • Sorted by lowest LTV</i>",
+        "━━━━━━━━━━━━━━━━━━━━",
+    ]
+
+    for idx, d in enumerate(items[start_idx:end_idx], start=start_idx + 1):
+        deed = d.get("current_deed") or {}
+        raw_addr = re.sub(r"\s{2,}", " ", re.sub(r"\bNone\b", "", str(d.get("address") or "See SDAT"))).strip(" ,") or "See SDAT"
+        city = str(d.get("city") or "").strip()
+        if city.lower() == "none":
+            city = ""
+        zoning = str(d.get("zoning") or "N/A").strip()
+        ass_val = float(d.get("total_assessed", 0) or 0)
+        lien_amt = float(d.get("tax_lien_amount", 0) or 0)
+        ltv_val = d.get("ltv_pct", "N/A")
+        score_val = d.get("title_score", "N/A")
+        liber = deed.get("liber", "N/A")
+        folio = deed.get("folio", "N/A")
+
+        block = [
+            f"<b>{idx}. List #{esc(str(d.get('list_no', 'N/A')))}</b> | <code>{esc(str(d.get('account_no', 'N/A')))}</code>",
+            f"   📍 {esc(raw_addr)}" + (f", {esc(city)}" if city else "") + f" ({esc(zoning)})",
+            f"   💰 Assessed: <b>${ass_val:,.0f}</b> | Lien: <b>${lien_amt:,.2f}</b> (<b>{esc(str(ltv_val))}% LTV</b>)",
+            f"   📜 Score: <b>{esc(str(score_val))} ({ltr})</b> | Deed: <code>L.{esc(str(liber))}/F.{esc(str(folio))}</code>",
+        ]
+        if meta["show_risk"]:
+            rfs = d.get("risk_factors") or []
+            if rfs:
+                r0 = str(rfs[0])
+                if len(r0) > 68:
+                    r0 = r0[:65].rstrip() + "..."
+                block.append(f"   ⚠️ <i>{esc(r0)}</i>")
+        lines.append("\n".join(block))
+
+    nav_hints = []
+    cmd_l = f"/grade{ltr.lower()}"
+    if not show_all and page < total_pages:
+        nav_hints.append(f"<code>{cmd_l} {page + 1}</code> (next)")
+    if not show_all and total_matched > per_page:
+        nav_hints.append(f"<code>{cmd_l} all</code> (all {total_matched})")
+    elif low_ltv_only and total_matched < total_in_grade:
+        nav_hints.append(f"<code>{cmd_l} all</code> (incl. LTV≥30%: {total_in_grade})")
+    if not low_ltv_only and total_matched > 10:
+        nav_hints.append(f"<code>{cmd_l} low</code> (LTV&lt;30%)")
+
+    footer = []
+    if nav_hints:
+        footer.append("📄 <i>More:</i> " + " | ".join(nav_hints))
+    footer.append("🔀 <i>Grades:</i> <code>/gradea</code> | <code>/gradeb</code> | <code>/gradec</code> | <code>/graded</code> | <code>/grade</code>")
+    footer.append("💡 <i>Inspect any parcel:</i> <code>/title &lt;Account#&gt;</code> or <code>/comp &lt;Account#&gt;</code>")
+    lines.append("\n".join(footer))
+    return "\n\n".join([lines[0] + "\n" + lines[1] + "\n" + lines[2] + "\n" + lines[3], *lines[4:]])
+
+
+def format_grade_a_summary(args_str: str = "") -> str:
+    return format_grade_summary("A", args_str)
 
 
 def format_top_deals_by_county(county_filter: str = "") -> str:
@@ -811,7 +993,10 @@ BOT_MENU_COMMANDS = [
     {"command": "ar", "description": "💎 Arkansas 75-county live GIS & trap detector"},
     {"command": "il", "description": "🌽 Illinois 31-county live tax lien hub"},
     {"command": "counties", "description": "🗺 All active multi-state county databases"},
-    {"command": "gradea", "description": "🏆 Maryland Grade A Title Confluence OTC deals"},
+    {"command": "gradea", "description": "🏆 Maryland Grade A OTC deals (score ≥90)"},
+    {"command": "gradeb", "description": "🟢 Maryland Grade B OTC deals (score 75–89)"},
+    {"command": "gradec", "description": "🟡 Maryland Grade C OTC deals (score 60–74)"},
+    {"command": "graded", "description": "🟠 Maryland Grade D OTC deals (score 40–59)"},
     {"command": "deals", "description": "💰 Top Maryland low-LTV OTC deals (/deals Kent)"},
     {"command": "lookup", "description": "🦀 Maryland SDAT property lookup"},
     {"command": "title", "description": "⚖️ 50-State Tier-1 Title Screen & 5-Pt Gate"},
@@ -900,7 +1085,7 @@ def format_bot_user_manual_html() -> str:
         "• <code>/tax &lt;address/APN&gt;</code> — County tax bill &amp; OTC lien status\n"
         "• <code>/offer &lt;address/APN&gt;</code> — Investor bidding &amp; offer math\n"
         "• <code>/save &lt;address/APN&gt;</code> — Save MD dossier to Obsidian Wiki\n"
-        "• <code>/gradea</code> — All Maryland Grade A Title Confluence OTC deals\n"
+        "• <code>/gradea</code> | <code>/gradeb</code> | <code>/gradec</code> | <code>/graded</code> | <code>/gradef</code> <i>(or <code>/grade</code> overview)</i> — Maryland OTC deals by Title Grade (supports <code>2</code> page, <code>all</code>, <code>low</code> LTV&lt;30%, or city filter e.g. <code>/gradeb Glen Burnie</code>)\n"
         "• <code>/deals [county]</code> — Top low-LTV OTC deals (e.g. <code>/deals Kent</code>, <code>/deals Anne Arundel</code>)\n"
         "• <code>/sync</code> — Live-crawl Maryland county websites for updated OTC lists\n"
         "• <code>/import &lt;url&gt; [County]</code> or 📎 <b>Drop any .csv / .xlsx / .pdf file</b> into chat to auto-index!"
@@ -1369,8 +1554,21 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                                 f"• <i>Try a full street address (e.g. <code>/{st_code.lower()} 100 Main St, City</code>) or <code>/state {st_code}</code> for statutory rules.</i>"
                             )
 
-                elif cmd == "/gradea":
-                    send_telegram_message(BOT_TOKEN, chat_id, format_grade_a_summary())
+                elif cmd in ["/gradea", "/gradeb", "/gradec", "/graded", "/gradef", "/grade_a", "/grade_b", "/grade_c", "/grade_d", "/grade_f"]:
+                    ltr = cmd[-1].upper()
+                    send_telegram_message(BOT_TOKEN, chat_id, format_grade_summary(ltr, args))
+
+                elif cmd in ["/grade", "/grades"]:
+                    if not args:
+                        send_telegram_message(BOT_TOKEN, chat_id, format_grade_overview_html())
+                    else:
+                        g_parts = args.strip().split(maxsplit=1)
+                        g_ltr = g_parts[0].upper()
+                        g_rest = g_parts[1] if len(g_parts) > 1 else ""
+                        if g_ltr in ("A", "B", "C", "D", "F"):
+                            send_telegram_message(BOT_TOKEN, chat_id, format_grade_summary(g_ltr, g_rest))
+                        else:
+                            send_telegram_message(BOT_TOKEN, chat_id, format_grade_overview_html())
 
                 elif cmd == "/deals":
                     send_telegram_message(BOT_TOKEN, chat_id, format_top_deals_by_county(args))
