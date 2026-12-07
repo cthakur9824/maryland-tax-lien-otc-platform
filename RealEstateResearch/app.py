@@ -18,7 +18,14 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 from sdat_engine import search_maryland_property
 from tax_lien_checker import inspect_property_tax_status, reload_otc_databases
-from title_search_engine import analyze_maryland_title
+from title_search_engine import (
+    analyze_maryland_title,
+    analyze_nationwide_title,
+    extract_deed_hint_from_query,
+    DEED_TYPES_HIERARCHY,
+    BEST_PRACTICAL_DEED_RULE,
+    TITLE_INSURANCE_FOOTNOTE,
+)
 from multi_state_parcel_engine import (
     search_parcel_intelligent,
     parse_query_intent,
@@ -27,7 +34,7 @@ from multi_state_parcel_engine import (
 from illinois_parcel_engine import IL_COUNTIES_31
 from arkansas_parcel_engine import AR_COUNTIES_75
 from nationwide_engine import US_STATES_50, REGIME_META, get_states_by_regime, normalize_state_code
-from comp_report_engine import generate_comp_report, render_comp_report_html
+from comp_report_engine import generate_comp_report, render_comp_report_html, _resolve_subject_parcel
 from otc_manager import (
     import_otc_file,
     sync_all_county_websites,
@@ -844,13 +851,47 @@ class LivePlatformHandler(BaseHTTPRequestHandler):
                 self._send_json({"status": "not_found", "query": q}, 404)
                 return
             if view in ("buyer", "seller"):
-                # Strip private skip-trace / contact info & internal tax-sale strategy on public share API calls
+                # Strip private skip-trace / contact info, internal tax-sale strategy & title checklist on public share API calls
                 safe_rep = dict(report)
                 safe_rep.pop("contact", None)
                 safe_rep.pop("regime", None)
+                safe_rep.pop("title_screen", None)
                 self._send_json({"status": "ok", "view": view, "report": safe_rep})
                 return
             self._send_json({"status": "ok", "view": "investor", "report": report})
+            return
+
+        if path == "/api/deed":
+            self._send_json({
+                "status": "ok",
+                "best_practical_rule": BEST_PRACTICAL_DEED_RULE,
+                "footnote": TITLE_INSURANCE_FOOTNOTE,
+                "deed_types": DEED_TYPES_HIERARCHY,
+                "core_5_checks": [
+                    "Get a title search.",
+                    "Ask if Owner's Title Insurance is available.",
+                    "Check liens, taxes, easements, and access.",
+                    "Verify zoning and buildability.",
+                    "Confirm utilities, septic, and road access.",
+                ],
+            })
+            return
+
+        if path == "/api/title":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_q = (qs.get("q") or [""])[0].strip()
+            deed_param = (qs.get("deed") or [""])[0].strip()
+            if not raw_q:
+                self._send_json({"error": "Missing query parameter q (e.g. /api/title?q=930-22597-000&deed=quitclaim)"}, 400)
+                return
+            cleaned_q, inline_deed = extract_deed_hint_from_query(raw_q)
+            deed_hint = deed_param or inline_deed
+            subj = _resolve_subject_parcel(cleaned_q)
+            if not subj:
+                self._send_json({"status": "not_found", "query": cleaned_q}, 404)
+                return
+            title_res = analyze_nationwide_title(subj, deed_hint=deed_hint)
+            self._send_json({"status": "ok", "query": cleaned_q, "deed_hint": deed_hint, "title_screen": title_res})
             return
 
         if path == "/parcel":

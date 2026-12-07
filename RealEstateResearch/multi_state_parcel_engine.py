@@ -1014,6 +1014,13 @@ def format_parcel_dossier_html(d):
     ])
     if gmaps_link:
         lines.append(f"📍 [Google Maps Location]({html.escape(gmaps_link)})")
+    try:
+        from title_search_engine import analyze_nationwide_title, format_compact_checklist_telegram_html
+        ts_ms = analyze_nationwide_title(d)
+        lines.append("")
+        lines.append(format_compact_checklist_telegram_html(ts_ms, q_hint=str(d.get("parcel") or "")))
+    except Exception:
+        pass
     return "\n".join(lines)
 
 

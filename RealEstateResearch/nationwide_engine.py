@@ -1382,6 +1382,8 @@ def _parse_arcgis_feature_for_state(state_code: str, feat: Dict[str, Any], geo_f
         rec["year_built"] = str(a.get("YR_CONSTR") or "").strip() if _safe_float(a.get("YR_CONSTR")) > 1700 else ""
         rec["sale_price"] = _safe_float(a.get("SALE_PRICE"))
         rec["sale_date"] = str(a.get("DEED_DATE") or "")[:10]
+        rec["deed_book"] = str(a.get("DEED_BOOK") or "").strip()
+        rec["deed_page"] = str(a.get("DEED_PAGE") or "").strip()
         rec["legal"] = f"Block {a.get('PCLBLOCK') or 'N/A'}, Lot {a.get('PCLLOT') or 'N/A'} ({a.get('LAND_DESC') or ''})".strip()
 
     elif state_code == "MN":
@@ -1472,6 +1474,10 @@ def _parse_arcgis_feature_for_state(state_code: str, feat: Dict[str, Any], geo_f
         m_sd = re.match(r"^(\d{2})-(\d{2})-(\d{4})", sd_raw)
         rec["sale_date"] = f"{m_sd.group(3)}-{m_sd.group(1)}-{m_sd.group(2)}" if m_sd else sd_raw[:10]
         pbp = str(a.get("Prior_Book_Page") or "").strip()
+        if pbp and ("/" in pbp or "-" in pbp):
+            parts_bp = re.split(r"[/\-]", pbp, maxsplit=1)
+            rec["deed_book"] = parts_bp[0].strip()
+            rec["deed_page"] = parts_bp[1].strip() if len(parts_bp) > 1 else ""
         rec["legal"] = f"Town: {disp_town} | MBL: {rec['parcel']} | CAMA: {rec['state_parcel_id'] or 'N/A'}" + (f" | Deed Book/Pg: {pbp}" if pbp else "")
 
     # Clean duplicate "County" suffix (e.g. IndianaMap returns "Marion County")
@@ -2348,5 +2354,13 @@ def format_nationwide_dossier_html(d: Dict[str, Any]) -> str:
         lines.append("🔗 " + " | ".join(links_row))
 
     q_hint = full_addr if apn in ("N/A", "See County CAD/Assessor") else f"{st} {apn}"
-    lines.append(f"💡 <i>Next:</i> <code>/comp {esc(q_hint)}</code> | <code>/contact {esc(q_hint)}</code> | <code>/state {st}</code>")
+    try:
+        from title_search_engine import analyze_nationwide_title, format_compact_checklist_telegram_html
+        ts_res = analyze_nationwide_title(d)
+        lines.append("")
+        lines.append(format_compact_checklist_telegram_html(ts_res, q_hint=q_hint))
+    except Exception:
+        pass
+
+    lines.append(f"💡 <i>Next:</i> <code>/comp {esc(q_hint)}</code> | <code>/title {esc(q_hint)}</code> | <code>/contact {esc(q_hint)}</code> | <code>/state {st}</code>")
     return "\n".join(lines)

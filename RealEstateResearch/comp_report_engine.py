@@ -53,6 +53,12 @@ from nationwide_engine import (
     STATEWIDE_GIS_ENDPOINTS,
 )
 from tax_lien_checker import inspect_property_tax_status
+from title_search_engine import (
+    analyze_nationwide_title,
+    format_compact_checklist_telegram_html,
+    render_title_checklist_card_html,
+    format_checklist_wiki_section,
+)
 
 BRAND_NAME = os.environ.get("COMPANY_BRAND_NAME", "Landsswap LLC")
 
@@ -217,9 +223,11 @@ def _normalize_maryland_subject(prop: Dict[str, Any]) -> Dict[str, Any]:
     is_absentee = bool(om.get("is_absentee", False))
 
     owner_of_rec = ""
+    md_tax_flag = False
     try:
         tx = inspect_property_tax_status(prop)
         owner_of_rec = str(tx.get("owner_of_record") or "").strip()
+        md_tax_flag = bool(tx.get("tax_sale_flag", False))
     except Exception:
         pass
     if not owner_of_rec or owner_of_rec in ("N/A", "None"):
@@ -245,6 +253,12 @@ def _normalize_maryland_subject(prop: Dict[str, Any]) -> Dict[str, Any]:
         "county_val": tot_val,
         "last_sale_price": float(trans.get("consideration_price") or 0.0),
         "last_sale_date": str(trans.get("transfer_date") or "N/A"),
+        "deed_book": str(trans.get("deed_liber") or "").strip(),
+        "deed_page": str(trans.get("deed_folio") or "").strip(),
+        "prior_deed_book": str(trans.get("prior_liber") or "").strip(),
+        "prior_deed_page": str(trans.get("prior_folio") or "").strip(),
+        "deed_type": str(trans.get("deed_type") or "").strip(),
+        "tax_sale_flag": md_tax_flag,
         "owner": owner_of_rec,
         "mailing_address": mailing_str,
         "is_absentee": is_absentee,
@@ -302,6 +316,13 @@ def _normalize_multistate_subject(d: Dict[str, Any]) -> Dict[str, Any]:
         "county_val": tot_val,
         "last_sale_price": float(d.get("sale_price") or 0.0),
         "last_sale_date": str(d.get("sale_date") or "N/A"),
+        "deed_book": str(d.get("deed_book") or "").strip(),
+        "deed_page": str(d.get("deed_page") or "").strip(),
+        "deed_type": str(d.get("deed_type") or "").strip(),
+        "tax_sale_flag": bool(d.get("tax_sale_flag") or d.get("sale_no") or float(d.get("face_amount") or 0) > 0),
+        "face_amount": float(d.get("face_amount") or 0.0),
+        "total_billed": float(d.get("total_billed") or 0.0),
+        "treasurer_url": str(d.get("treasurer_link") or ""),
         "owner": str(d.get("owner") or d.get("owners_tyler") or "N/A"),
         "mailing_address": str(d.get("mailing_address") or "Check County Assessor / Tax Bill"),
         "is_absentee": bool(d.get("mailing_address") and state not in str(d.get("mailing_address")).upper()),
@@ -803,6 +824,7 @@ def generate_comp_report(raw_query: str) -> Optional[Dict[str, Any]]:
         is_absentee=bool(subj.get("is_absentee", False)),
         offer_amount=float(pricing.get("seller_opening_offer") or 0.0),
     )
+    title_screen = analyze_nationwide_title(subj)
 
     apn_clean = str(subj.get("apn") or "").strip()
     apn_usable = bool(apn_clean and apn_clean not in ("N/A", "See County CAD/Assessor"))
@@ -829,6 +851,7 @@ def generate_comp_report(raw_query: str) -> Optional[Dict[str, Any]]:
         "pricing": pricing,
         "regime": regime_guidance,
         "contact": contact_intel,
+        "title_screen": title_screen,
         "external_links": ext_links,
         "share_links": share_links,
     }
@@ -907,6 +930,12 @@ def format_comp_telegram_html(report: Dict[str, Any]) -> str:
     if contact:
         lines.append("")
         lines.append(format_contact_section_telegram_html(contact))
+
+    ts = report.get("title_screen")
+    if ts:
+        q_hint = str(report.get("query") or s.get("apn") or "").strip()
+        lines.append("")
+        lines.append(format_compact_checklist_telegram_html(ts, q_hint=q_hint))
 
     lines.extend([
         "",
@@ -1095,7 +1124,8 @@ def render_comp_report_html(report: Dict[str, Any], view: str = "investor") -> s
         """
 
     # Risk Flags & Owner Lead Contact Card — STRICTLY INTERNAL ONLY (view == "investor")!
-    # NEVER expose owner personal phones, emails, or skip-trace details on buyer or seller share links!
+    # NEVER expose owner personal phones, emails, skip-trace, or internal title checklist on buyer/seller links!
+    title_html = render_title_checklist_card_html(report.get("title_screen")) if view == "investor" else ""
     flags_html = ""
     if s.get("risk_flags") and view == "investor":
         fl_items = "".join(f"<li>{esc(f)}</li>" for f in s["risk_flags"])
@@ -1237,6 +1267,7 @@ function copyLink(url, btn) {{
   </div>
 
   {regime_html}
+  {title_html}
   {contact_html}
   {adj_html}
   {flags_html}
@@ -1316,6 +1347,9 @@ def save_comp_report_to_obsidian(report: Dict[str, Any]) -> str:
             md.append(
                 f"| {idx} | `{cp['apn']}` | {cp['address']} | {cp['acres']:.3f} | `\\${cp['price']:,.0f}` | {cp['distance_mi']:.2f} mi | {cp['sale_date']} |"
             )
+
+    if report.get("title_screen"):
+        md.append(format_checklist_wiki_section(report.get("title_screen")))
 
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(md) + "\n")

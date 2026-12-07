@@ -6,6 +6,7 @@ and automated Maryland county website OTC list synchronization.
 """
 
 import json
+import html
 import urllib.request
 import urllib.parse
 import ssl
@@ -22,7 +23,15 @@ import requests
 from sdat_engine import search_maryland_property, format_currency
 from tax_lien_checker import inspect_property_tax_status, check_anne_arundel_taxes, reload_otc_databases
 from wiki_exporter import save_property_to_wiki
-from title_search_engine import analyze_maryland_title, format_title_telegram_card
+from title_search_engine import (
+    analyze_maryland_title,
+    format_title_telegram_card,
+    analyze_nationwide_title,
+    extract_deed_hint_from_query,
+    format_deed_checklist_guide_html,
+    format_compact_checklist_telegram_md,
+    format_nationwide_title_telegram_html,
+)
 from otc_manager import (
     import_otc_file,
     sync_all_county_websites,
@@ -384,6 +393,47 @@ def format_property_card(prop: dict, tax_info: dict) -> str:
         if lk_md:
             msg += f"• 🔎 *1-Click Lookup:* {' | '.join(lk_md[:3])}\n"
         msg += "\n"
+    except Exception:
+        pass
+
+    # Pre-Purchase 5-Point Lot Checklist (Markdown — internal investor lookup card)
+    try:
+        _dims_md = prop.get("dimensions") or {}
+        _w_md = _dims_md.get("width")
+        _d_md = _dims_md.get("depth")
+        _min_s = min(float(_w_md), float(_d_md)) if (_w_md and _d_md and str(_w_md).replace(".", "").isdigit() and str(_d_md).replace(".", "").isdigit()) else 999.0
+        _val_md = prop.get("valuation") or {}
+        _md_ts = analyze_nationwide_title(
+            {
+                "state": "MD",
+                "county": str(county_name),
+                "city": str(city),
+                "apn": str(acct),
+                "address": str(addr),
+                "owner": str(owner_name),
+                "is_absentee": bool(is_absentee),
+                "acres": float(acres or 0) if str(acres).replace(".", "").isdigit() else 0.0,
+                "dims_ft": f"{_w_md} ft x {_d_md} ft" if (_w_md and _d_md) else f"{acres} ac",
+                "min_side_ft": _min_s,
+                "zoning": f"{zoning} ({land_use})",
+                "subdivision": "" if str(subdiv) == "N/A" else str(subdiv),
+                "legal": str(legal_desc or ""),
+                "land_val": float(_val_md.get("land_value") or 0),
+                "imp_val": float(_val_md.get("improvement_value") or 0),
+                "county_val": float(_val_md.get("total_value") or 0),
+                "deed_book": curr.get("liber", ""),
+                "deed_page": curr.get("folio", ""),
+                "prior_deed_book": prior.get("liber", ""),
+                "prior_deed_page": prior.get("folio", ""),
+                "last_sale_price": curr.get("consideration"),
+                "last_sale_date": curr.get("transfer_date", "N/A"),
+                "tax_sale_flag": bool(tax_flag),
+                "face_amount": float(tax_info.get("total_lien_due") or 0),
+                "collector_phone": f"{county_name} Treasury",
+            },
+            tax_info=tax_info,
+        )
+        msg += format_compact_checklist_telegram_md(_md_ts, q_hint=str(acct)) + "\n\n"
     except Exception:
         pass
 
@@ -756,13 +806,15 @@ BOT_MENU_COMMANDS = [
     {"command": "state", "description": "📜 State playbook or lookup (/state TX)"},
     {"command": "comp", "description": "📊 Live GIS Comp & Offer Report + share links"},
     {"command": "contact", "description": "📞 Owner contact, skip-trace & offer SMS"},
+    {"command": "deed", "description": "📜 5-Deed Protection Guide & decision rule"},
+    {"command": "checklist", "description": "☑️ Pre-Buy 5-Pt Lot Checklist (guide or live)"},
     {"command": "ar", "description": "💎 Arkansas 75-county live GIS & trap detector"},
     {"command": "il", "description": "🌽 Illinois 31-county live tax lien hub"},
     {"command": "counties", "description": "🗺 All active multi-state county databases"},
     {"command": "gradea", "description": "🏆 Maryland Grade A Title Confluence OTC deals"},
     {"command": "deals", "description": "💰 Top Maryland low-LTV OTC deals (/deals Kent)"},
     {"command": "lookup", "description": "🦀 Maryland SDAT property lookup"},
-    {"command": "title", "description": "⚖️ Maryland Chain of Title & Confluence Score"},
+    {"command": "title", "description": "⚖️ 50-State Tier-1 Title Screen & 5-Pt Gate"},
     {"command": "tax", "description": "🧾 Maryland county tax bill & OTC status"},
     {"command": "offer", "description": "🎯 Maryland investor offer & bid calculator"},
     {"command": "save", "description": "💾 Save Maryland dossier to Obsidian wiki"},
@@ -830,9 +882,12 @@ def format_bot_user_manual_html() -> str:
         "• <code>/comp 145 Forest Rd, Glen Burnie, MD</code> or <code>/comp 354028781200</code> <i>(MD SDAT)</i>\n"
         "• <code>/comp 930-22597-000</code> <i>(AR 75-County GIS)</i>\n\n"
 
-        "📞 <b>4. OWNER CONTACT &amp; SKIP-TRACE (ALL 50 STATES)</b>\n"
+        "📞 <b>4. OWNER CONTACT, SKIP-TRACE &amp; TITLE CHECKLIST (ALL 50 STATES)</b>\n"
         "• <code>/contact &lt;Address or APN&gt;</code> <i>(aliases: <code>/skip</code>, <code>/owner</code>)</i> — Owner of record, absentee mailing address (auto-targets mailing city/state!), SOS LLC links, reverse-address lookup links, ready-to-send offer SMS, &amp; live phone/email via <code>TRACERFY_API_KEY</code>\n"
-        "• <i>Examples:</i> <code>/contact 145 Forest Rd, Glen Burnie</code> | <code>/contact 354028781200</code> | <code>/contact 930-22597-000</code>\n\n"
+        "• <code>/deed [type]</code> — 5-Deed Protection Guide (General Warranty → Tax/Trustee), selection decision tree &amp; 5-point rule (e.g. <code>/deed quitclaim</code>, <code>/deed tax</code>)\n"
+        "• <code>/checklist [Address/APN]</code> — Blank 5-pt pre-buy checklist, OR auto-filled live checklist for any U.S. parcel!\n"
+        "• <code>/title &lt;Address/APN&gt; [deed:quitclaim|tax|special|warranty]</code> — <b>50-State Tier-1 Preliminary Title Screen</b> + auto-filled 5-pt gate + Recorder/Collector/Court/PACER links <i>(MD keeps deep Liber/Folio audit!)</i>\n"
+        "• <i>Examples:</i> <code>/title EWIN M:112 B:16 L:11</code> | <code>/title 930-22597-000 deed:quitclaim</code> | <code>/checklist 145 Forest Rd, Glen Burnie MD</code>\n\n"
 
         "💎 <b>5. DEEP COUNTY ENGINES (AR, IL, CO, IN)</b>\n"
         "• <code>/ar</code> — Arkansas 75-county live GIS + POA/SID/sliver trap detector (<code>/sharp</code>, <code>/vanburen</code>, <code>/jefferson</code>, <code>/phillips</code>, <code>/mississippi</code>, <code>/benton</code>, <code>/garland</code>)\n"
@@ -841,7 +896,7 @@ def format_bot_user_manual_html() -> str:
 
         "🦀 <b>6. MARYLAND SDAT, TITLE SEARCH &amp; OTC SUITE (MD-ONLY)</b>\n"
         "• <code>/lookup &lt;address/APN&gt;</code> — Full SDAT dossier, zoning &amp; deed history\n"
-        "• <code>/title &lt;address/APN&gt;</code> — Chain of Title, Liber/Folio &amp; Confluence Score\n"
+        "• <code>/title &lt;address/APN&gt;</code> — Now works in <b>ALL 50 states</b> (deep Liber/Folio in MD!)\n"
         "• <code>/tax &lt;address/APN&gt;</code> — County tax bill &amp; OTC lien status\n"
         "• <code>/offer &lt;address/APN&gt;</code> — Investor bidding &amp; offer math\n"
         "• <code>/save &lt;address/APN&gt;</code> — Save MD dossier to Obsidian Wiki\n"
@@ -1004,6 +1059,38 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
 
                 elif cmd in ["/deeds", "/taxdeeds", "/taxdeed"]:
                     send_telegram_message(BOT_TOKEN, chat_id, format_states_by_regime_html("tax_deed"))
+
+                elif cmd in ["/deed", "/deedguide", "/deedtypes"]:
+                    send_telegram_message(BOT_TOKEN, chat_id, format_deed_checklist_guide_html(args))
+
+                elif cmd in ["/checklist", "/check", "/prebuy", "/gate"]:
+                    _dq_low = (args or "").strip().lower()
+                    _deed_tokens = {
+                        "1", "2", "3", "4", "5", "gw", "gwd", "wd", "general", "warranty",
+                        "sw", "swd", "lw", "lwd", "special", "limited", "grant",
+                        "bs", "bsd", "bargain", "qc", "qcd", "quit", "quitclaim",
+                        "tax", "trustee", "sheriff", "foreclosure", "auction", "treasurer",
+                    }
+                    if not args or _dq_low in _deed_tokens:
+                        send_telegram_message(BOT_TOKEN, chat_id, format_deed_checklist_guide_html(args))
+                    else:
+                        cleaned_q, deed_hint = extract_deed_hint_from_query(args)
+                        send_telegram_message(
+                            BOT_TOKEN,
+                            chat_id,
+                            f"☑️ <i>Running Pre-Buy 5-Point Checklist &amp; Tier-1 Title Screen for:</i> <code>{html.escape(cleaned_q)}</code>..."
+                        )
+                        subj = _resolve_subject_parcel(cleaned_q)
+                        if not subj:
+                            send_telegram_message(
+                                BOT_TOKEN,
+                                chat_id,
+                                f"❌ Could not locate parcel <code>{html.escape(cleaned_q)}</code>.\n"
+                                "• <i>Send <code>/checklist</code> alone for the blank guide, or include full street + city + state / APN.</i>"
+                            )
+                        else:
+                            nw_ts = analyze_nationwide_title(subj, deed_hint=deed_hint)
+                            send_telegram_message(BOT_TOKEN, chat_id, format_nationwide_title_telegram_html(subj, nw_ts))
 
                 elif cmd in ["/redeemable", "/redeem"]:
                     send_telegram_message(BOT_TOKEN, chat_id, format_states_by_regime_html("redeemable_deed"))
@@ -1343,18 +1430,58 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                         except Exception as e:
                             send_telegram_message(BOT_TOKEN, chat_id, f"❌ Failed to import URL: {e}")
 
-                elif cmd == "/title":
-                    query = args if args else text
-                    send_telegram_message(BOT_TOKEN, chat_id, f"📜 *Conducting Maryland Title Search & Deed Chain Analysis for:* `{query}`...")
-                    results = search_maryland_property(query)
-                    if results:
-                        prop = results[0]
-                        tax_res = inspect_property_tax_status(prop)
-                        title_res = analyze_maryland_title(prop, tax_res)
-                        title_card = format_title_telegram_card(prop, title_res)
-                        send_telegram_message(BOT_TOKEN, chat_id, title_card)
+                elif cmd in ["/title", "/titlesearch", "/chain"]:
+                    if not args:
+                        send_telegram_message(
+                            BOT_TOKEN,
+                            chat_id,
+                            "📜 <b>50-STATE TIER-1 PRELIMINARY TITLE SCREEN &amp; 5-PT CHECKLIST</b>\n"
+                            "━━━━━━━━━━━━━━━━━━━━\n"
+                            "Checks public deed Book/Page, transfer history, entity complexity, sliver/FEMA/wetland buildability, <b>auto-fills the 5-point pre-buy checklist</b>, and gives 1-tap links to Recorder, Tax Collector, Courts &amp; PACER.\n\n"
+                            "<b>Examples:</b>\n"
+                            "• <code>/title 145 Forest Rd, Glen Burnie, MD</code> <i>(Deep MD Liber/Folio + checklist)</i>\n"
+                            "• <code>/title EWIN M:112 B:16 L:11</code> <i>(CT 169 towns)</i>\n"
+                            "• <code>/title 930-22597-000 deed:quitclaim</code> <i>(AR + simulate Quitclaim risk)</i>\n"
+                            "• <code>/title 125 W State St, Trenton, NJ 08608</code> <i>(NJGIN)</i>\n"
+                            "• <code>/title 100 Fayetteville St, Raleigh, NC 27601 deed:warranty</code>\n"
+                            "• <code>/title 1600 Congress Ave, Austin, TX 78701 deed:tax</code>\n\n"
+                            "<i>Optional deed hints:</i> <code>deed:warranty</code> · <code>deed:special</code> · <code>deed:bargain</code> · <code>deed:quitclaim</code> · <code>deed:tax</code>\n"
+                            "<i>Send</i> <code>/deed</code> <i>for the 5-deed protection guide.</i>"
+                        )
                     else:
-                        send_telegram_message(BOT_TOKEN, chat_id, f"❌ Property `{query}` not found for title search.")
+                        cleaned_q, deed_hint = extract_deed_hint_from_query(args)
+                        send_telegram_message(
+                            BOT_TOKEN,
+                            chat_id,
+                            f"📜 <i>Running Tier-1 Preliminary Title Screen &amp; 5-Pt Checklist for:</i> <code>{html.escape(cleaned_q)}</code>..."
+                        )
+                        subj = _resolve_subject_parcel(cleaned_q)
+                        if subj and subj.get("state") == "MD" and not deed_hint:
+                            md_hits = search_maryland_property(subj.get("apn") or cleaned_q)
+                            if md_hits:
+                                prop = md_hits[0]
+                                tax_res = inspect_property_tax_status(prop)
+                                title_res = analyze_maryland_title(prop, tax_res)
+                                nw_ts = analyze_nationwide_title(subj, tax_info=tax_res)
+                                title_card = (
+                                    format_title_telegram_card(prop, title_res)
+                                    + "\n\n"
+                                    + format_compact_checklist_telegram_md(nw_ts, q_hint=str(prop.get("account_id") or ""))
+                                )
+                                send_telegram_message(BOT_TOKEN, chat_id, title_card)
+                            else:
+                                nw_ts = analyze_nationwide_title(subj)
+                                send_telegram_message(BOT_TOKEN, chat_id, format_nationwide_title_telegram_html(subj, nw_ts))
+                        elif subj:
+                            nw_ts = analyze_nationwide_title(subj, deed_hint=deed_hint)
+                            send_telegram_message(BOT_TOKEN, chat_id, format_nationwide_title_telegram_html(subj, nw_ts))
+                        else:
+                            send_telegram_message(
+                                BOT_TOKEN,
+                                chat_id,
+                                f"❌ Property <code>{html.escape(cleaned_q)}</code> not found for title screen.\n"
+                                "• <i>Include full street + city + state, CT M:B:L (e.g. <code>EWIN M:112 B:16 L:11</code>), or exact MD/AR/IL/CO APN.</i>"
+                            )
 
                 elif cmd in ["/lookup", "/parcel", "/search"] or (not cmd.startswith("/") and len(text) > 3):
                     query = args if cmd.startswith("/") else text

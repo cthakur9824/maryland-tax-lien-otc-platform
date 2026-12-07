@@ -741,6 +741,15 @@ def format_arkansas_dossier_html(d: Dict[str, Any]) -> str:
     if gmaps:
         lines.append(f"📍 <a href=\"{esc(gmaps)}\">Open Google Maps Satellite Pin</a>")
 
+    try:
+        from title_search_engine import analyze_nationwide_title, format_compact_checklist_telegram_html
+        ar_apn = str(d.get("parcel") or d.get("apn") or "").strip()
+        ts_ar = analyze_nationwide_title(d)
+        lines.append("")
+        lines.append(format_compact_checklist_telegram_html(ts_ar, q_hint=ar_apn))
+    except Exception:
+        pass
+
     return "\n".join(lines)
 
 
