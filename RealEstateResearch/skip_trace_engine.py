@@ -346,32 +346,39 @@ def get_owner_contact_intel(
     is_absentee: bool = False,
     offer_amount: float = 0.0,
     force_refresh: bool = False,
+    allow_paid_api: bool = False,
 ) -> Dict[str, Any]:
     """
     Master Owner Contact & Skip-Trace Resolver.
     Always returns rich free owner/entity intel + 1-click links, AND auto-pulls live phones/emails
-    when TRACERFY_API_KEY is configured (cached so you never pay twice for the same parcel!).
+    when TRACERFY_API_KEY is configured AND allow_paid_api=True (fail-closed: restricted to authorized
+    Telegram owner chat ID so public web visitors or strangers can never burn paid credits).
     """
     owner_info = classify_and_parse_owner(owner_name)
     cache_key = f"{state.upper()}|{county.lower()}|{re.sub(r'[^A-Z0-9]', '', str(apn or address).upper())}"
     cache = _load_cache()
 
     api_configured = bool(os.environ.get("TRACERFY_API_KEY", "").strip())
+    paid_api_locked = bool(api_configured and not allow_paid_api)
     skip_res = None
 
-    if not force_refresh and cache_key in cache and cache[cache_key].get("hit"):
-        skip_res = cache[cache_key]
-        skip_res["cached"] = True
-    elif api_configured and owner_info["entity_type"] != "Government / Tax-Forfeited":
-        skip_res = _query_tracerfy_live(apn, county, state, address, city, zipcode)
-        if skip_res and skip_res.get("hit"):
-            skip_res["cached_at"] = int(time.time())
-            cache[cache_key] = skip_res
-            _save_cache()
+    if allow_paid_api:
+        if not force_refresh and cache_key in cache and cache[cache_key].get("hit"):
+            skip_res = cache[cache_key]
+            skip_res["cached"] = True
+        elif api_configured and owner_info["entity_type"] != "Government / Tax-Forfeited":
+            skip_res = _query_tracerfy_live(apn, county, state, address, city, zipcode)
+            if skip_res and skip_res.get("hit"):
+                skip_res["cached_at"] = int(time.time())
+                cache[cache_key] = skip_res
+                _save_cache()
 
     phones = (skip_res or {}).get("phones") or []
     emails = (skip_res or {}).get("emails") or []
-    provider = (skip_res or {}).get("provider") or ("County GIS + Manual Lookup Links" if not api_configured else "Tracerfy API (No Match / $0 Billed)")
+    if paid_api_locked:
+        provider = "Free County GIS (Paid Skip-Trace Locked to Owner Chat)"
+    else:
+        provider = (skip_res or {}).get("provider") or ("County GIS + Manual Lookup Links" if not api_configured else "Tracerfy API (No Match / $0 Billed)")
 
     links = build_manual_lookup_links(owner_info, city, state, address, mailing_address=mailing_address)
 
@@ -403,6 +410,7 @@ def get_owner_contact_intel(
         "mailing_address": mailing_address or (skip_res or {}).get("raw_mailing") or "Check County Assessor / Tax Bill",
         "is_absentee": bool(is_absentee),
         "api_configured": api_configured,
+        "paid_api_locked": paid_api_locked,
         "provider": provider,
         "cached": bool((skip_res or {}).get("cached", False)),
         "phones": phones,
@@ -436,7 +444,9 @@ def format_contact_section_telegram_html(contact: Dict[str, Any]) -> str:
         lines.append(f"• 📧 <b>Email(s):</b> {e_str}")
 
     if not phones and not emails:
-        if contact.get("api_configured"):
+        if contact.get("paid_api_locked"):
+            lines.append("• 🔒 <b>Paid Skip-Trace:</b> <i>Restricted to authorized owner Telegram chat ($0 billed).</i>")
+        elif contact.get("api_configured"):
             lines.append(f"• 🔍 <b>Skip-Trace ({esc(contact['provider'])}):</b> No phone/email match returned ($0 billed).")
         else:
             lines.append("• ⚡ <b>Auto Phone/Email Skip-Trace:</b> <i>Add <code>TRACERFY_API_KEY</code> in Render Env Vars ($0.02/hit, $0 misses, no monthly fee) for instant phones &amp; emails!</i>")

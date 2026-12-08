@@ -131,8 +131,23 @@ def _default_bot_token() -> str:
 
 
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN") or _default_bot_token()
-DEFAULT_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "8561671943")
+DEFAULT_CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "8561671943").strip()
 AUTO_SYNC_INTERVAL_SEC = int(os.environ.get("OTC_AUTO_SYNC_SECONDS", str(12 * 3600)))
+
+
+def _get_allowed_paid_chat_ids() -> set:
+    """Only these Telegram chat IDs may trigger paid APIs (TRACERFY_API_KEY / REALIE_API_KEY)."""
+    raw = os.environ.get("ALLOWED_PAID_CHAT_IDS", "").strip()
+    ids = {x.strip() for x in raw.split(",") if x.strip()} if raw else set()
+    if DEFAULT_CHAT_ID:
+        ids.add(DEFAULT_CHAT_ID)
+    return ids
+
+
+def is_authorized_paid_chat(chat_id: Any) -> bool:
+    """Strict owner-chat allowlist preventing strangers from burning paid skip-trace/comp credits."""
+    cid = str(chat_id or "").strip()
+    return bool(cid and cid in _get_allowed_paid_chat_ids())
 
 _AUTO_SYNC_LOCK = threading.Lock()
 BOT_STATE = {
@@ -240,7 +255,7 @@ def download_telegram_document(token: str, file_id: str, file_name: str) -> Opti
     return None
 
 
-def format_property_card(prop: dict, tax_info: dict) -> str:
+def format_property_card(prop: dict, tax_info: dict, allow_paid_api: bool = False) -> str:
     addr = prop.get("address", "Unknown Address")
     city = prop.get("city", "")
     zipcode = prop.get("zipcode", "")
@@ -365,6 +380,7 @@ def format_property_card(prop: dict, tax_info: dict) -> str:
             zipcode=str(zipcode),
             mailing_address=full_mail,
             is_absentee=bool(is_absentee),
+            allow_paid_api=allow_paid_api,
         )
         msg += f"📞 *Owner Contact & Lead Intel:*\n"
         msg += f"• *Entity Type:* {ct['entity_type']}\n"
@@ -375,11 +391,14 @@ def format_property_card(prop: dict, tax_info: dict) -> str:
             e_md = ", ".join(f"`{e}`" for e in ct["emails"][:2])
             msg += f"• 📧 *Email(s):* {e_md}\n"
         if not ct.get("phones") and not ct.get("emails"):
-            msg += (
-                "• _Skip-Trace: No match ($0 billed)_\n"
-                if ct.get("api_configured")
-                else "• _Add `TRACERFY_API_KEY` in Render ($0.02/hit) for auto phone & email_\n"
-            )
+            if ct.get("paid_api_locked"):
+                msg += "• _Paid Skip-Trace locked to owner chat ($0 billed)_\n"
+            else:
+                msg += (
+                    "• _Skip-Trace: No match ($0 billed)_\n"
+                    if ct.get("api_configured")
+                    else "• _Add `TRACERFY_API_KEY` in Render ($0.02/hit) for auto phone & email_\n"
+                )
         lk = ct.get("lookup_links") or {}
         lk_md = []
         if lk.get("sos_registry"):
@@ -1131,7 +1150,7 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                 BOT_TOKEN,
                 DEFAULT_CHAT_ID,
                 "🚀 <b>50-State Real Estate &amp; Tax Sale Intelligence Bot Online!</b>\n"
-                "• <b>📖 Full Guide &amp; Command Menu:</b> Send <code>/help</code> (or tap Telegram's <b>Menu (/)</b> button for all 26 clickable commands!)\n"
+                "• <b>📖 Full Guide &amp; Command Menu:</b> Send <code>/help</code> (or tap Telegram's <b>Menu (/)</b> button for all 31 clickable commands!)\n"
                 "• <b>🇺🇸 50 States / 3,143 Counties:</b> 🟢 <code>/liens</code> | 🔵 <code>/deeds</code> | 🟣 <code>/redeemable</code> | 🟡 <code>/hybrid</code> | <code>/states</code> | <code>/state TX</code>\n"
                 "• <b>📊 Comps &amp; Skip-Trace:</b> <code>/comp &lt;Address or APN&gt;</code> | <code>/contact &lt;Address or APN&gt;</code> <i>(MD exact house-# + city &amp; absentee mailing lookup updated!)</i>"
             )
@@ -1333,7 +1352,7 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                             chat_id,
                             f"📊 <i>Generating live GIS Comp &amp; Offer Report for:</i> <code>{comp_q}</code>..."
                         )
-                        rep = generate_comp_report(comp_q)
+                        rep = generate_comp_report(comp_q, allow_paid_api=is_authorized_paid_chat(chat_id))
                         if not rep:
                             send_telegram_message(
                                 BOT_TOKEN,
@@ -1384,6 +1403,7 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                                 zipcode=subj.get("zip", ""),
                                 mailing_address=subj.get("mailing_address", ""),
                                 is_absentee=bool(subj.get("is_absentee", False)),
+                                allow_paid_api=is_authorized_paid_chat(chat_id),
                             )
                             send_telegram_message(BOT_TOKEN, chat_id, format_standalone_contact_telegram_html(subj, ct))
 
@@ -1719,7 +1739,7 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
                     else:
                         for prop in results[:2]:
                             tax_res = inspect_property_tax_status(prop)
-                            card = format_property_card(prop, tax_res)
+                            card = format_property_card(prop, tax_res, allow_paid_api=is_authorized_paid_chat(chat_id))
                             send_telegram_message(BOT_TOKEN, chat_id, card)
 
                 elif cmd == "/tax":

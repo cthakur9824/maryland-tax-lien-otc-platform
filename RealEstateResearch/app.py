@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import json
 import html
+import hmac
 import time
 import base64
 import urllib.parse
@@ -815,7 +816,11 @@ class LivePlatformHandler(BaseHTTPRequestHandler):
             if not q:
                 self._send_json({"error": "Missing query parameter q (e.g. /comp?q=930-22597-000&view=buyer)"}, 400)
                 return
-            report = generate_comp_report(q)
+            # Fail-closed: NEVER burn paid TRACERFY/REALIE credits on public web requests unless valid ADMIN_ACCESS_KEY is supplied on investor view
+            admin_secret = os.environ.get("ADMIN_ACCESS_KEY", "").strip()
+            req_key = (qs.get("key") or [""])[0].strip() or (self.headers.get("X-Admin-Key") or "").strip()
+            allow_web_paid = bool(view == "investor" and admin_secret and req_key and hmac.compare_digest(req_key, admin_secret))
+            report = generate_comp_report(q, allow_paid_api=allow_web_paid)
             if not report:
                 not_found = (
                     "<!doctype html><html><head><meta charset='utf-8'>"
@@ -846,7 +851,10 @@ class LivePlatformHandler(BaseHTTPRequestHandler):
             if not q:
                 self._send_json({"error": "Missing query parameter q"}, 400)
                 return
-            report = generate_comp_report(q)
+            admin_secret = os.environ.get("ADMIN_ACCESS_KEY", "").strip()
+            req_key = (qs.get("key") or [""])[0].strip() or (self.headers.get("X-Admin-Key") or "").strip()
+            allow_web_paid = bool(view == "investor" and admin_secret and req_key and hmac.compare_digest(req_key, admin_secret))
+            report = generate_comp_report(q, allow_paid_api=allow_web_paid)
             if not report:
                 self._send_json({"status": "not_found", "query": q}, 404)
                 return

@@ -776,8 +776,8 @@ def compute_valuation_and_offers(subj: Dict[str, Any], comp_bundle: Dict[str, An
     }
 
 
-def generate_comp_report(raw_query: str) -> Optional[Dict[str, Any]]:
-    """Master entry point: resolve parcel, pull free live GIS comps (+ optional Realie), score & price."""
+def generate_comp_report(raw_query: str, allow_paid_api: bool = False) -> Optional[Dict[str, Any]]:
+    """Master entry point: resolve parcel, pull free live GIS comps (+ optional paid APIs ONLY when allow_paid_api=True), score & price."""
     subj = _resolve_subject_parcel(raw_query)
     if not subj:
         return None
@@ -798,8 +798,8 @@ def generate_comp_report(raw_query: str) -> Optional[Dict[str, Any]]:
             "source": subj.get("raw_source") or f"{subj['county']} County, {state} Live GIS",
         }
 
-    # Optional nationwide Realie.ai deed comps if API key configured
-    realie_comps = _fetch_realie_comps_optional(subj)
+    # Optional nationwide Realie.ai deed comps ONLY when authorized (allow_paid_api=True)
+    realie_comps = _fetch_realie_comps_optional(subj) if allow_paid_api else []
     if realie_comps:
         comp_bundle["sold_comps"] = realie_comps + comp_bundle.get("sold_comps", [])
         comp_bundle["source"] += " + Realie.ai Nationwide Deeds"
@@ -823,6 +823,7 @@ def generate_comp_report(raw_query: str) -> Optional[Dict[str, Any]]:
         mailing_address=subj.get("mailing_address", ""),
         is_absentee=bool(subj.get("is_absentee", False)),
         offer_amount=float(pricing.get("seller_opening_offer") or 0.0),
+        allow_paid_api=allow_paid_api,
     )
     title_screen = analyze_nationwide_title(subj)
 
@@ -1138,8 +1139,13 @@ def render_comp_report_html(report: Dict[str, Any], view: str = "investor") -> s
         em_list = ct.get("emails") or []
         ph_display = (
             "<br>".join(f"<strong>{esc(x['number'])}</strong> ({esc(x['type'])}{' — ⚠️ DNC' if x.get('dnc') else ''})" for x in ph_list)
-            if ph_list else
-            ("<em>No match returned ($0 billed)</em>" if ct.get("api_configured") else "<em>Set <code>TRACERFY_API_KEY</code> ($0.02/hit) in Render</em>")
+            if ph_list else (
+                "<em>🔒 Paid Skip-Trace Locked to Owner Telegram Chat ($0 billed)</em>"
+                if ct.get("paid_api_locked") else (
+                    "<em>No match returned ($0 billed)</em>"
+                    if ct.get("api_configured") else "<em>Set <code>TRACERFY_API_KEY</code> ($0.02/hit) in Render</em>"
+                )
+            )
         )
         em_display = (
             "<br>".join(f"<code>{esc(e)}</code>" for e in em_list)
