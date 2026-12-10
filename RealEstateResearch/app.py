@@ -35,7 +35,7 @@ from multi_state_parcel_engine import (
 from illinois_parcel_engine import IL_COUNTIES_31
 from arkansas_parcel_engine import AR_COUNTIES_75
 from nationwide_engine import US_STATES_50, REGIME_META, get_states_by_regime, normalize_state_code
-from comp_report_engine import generate_comp_report, render_comp_report_html, _resolve_subject_parcel
+from comp_report_engine import generate_comp_report, render_comp_report_html, _resolve_subject_parcel, analyze_landportal_link
 from otc_manager import (
     import_otc_file,
     sync_all_county_websites,
@@ -883,6 +883,17 @@ class LivePlatformHandler(BaseHTTPRequestHandler):
                     "Confirm utilities, septic, and road access.",
                 ],
             })
+            return
+
+        if path == "/api/lp":
+            qs = urllib.parse.parse_qs(parsed.query)
+            raw_url = (qs.get("url") or qs.get("q") or [""])[0].strip()
+            if not raw_url:
+                self._send_json({"error": "Missing query parameter url or q (e.g. /api/lp?url=https://landportal.com/?property=...)"}, 400)
+                return
+            res = analyze_landportal_link(raw_url)
+            status_code = 200 if res.get("status") == "ok" else (422 if res.get("status") == "needs_address" else 404)
+            self._send_json(res, status_code)
             return
 
         if path == "/api/title":

@@ -50,6 +50,8 @@ from nationwide_engine import (
     fetch_statewide_gis_comps,
     build_regime_decision_guidance,
     search_nationwide_property,
+    parse_landportal_url,
+    fetch_ct_owner_other_parcels,
     STATEWIDE_GIS_ENDPOINTS,
 )
 from tax_lien_checker import inspect_property_tax_status
@@ -155,10 +157,34 @@ def _build_external_comp_links(city: str, state: str, zipcode: str, lat: float, 
 
 def _resolve_subject_parcel(raw_query: str) -> Optional[Dict[str, Any]]:
     """
-    Resolve ANY supported parcel (MD, AR, IL, CO, IN) into a standardized subject dict.
+    Resolve ANY supported parcel (Land Portal URL, MD, AR, IL, CO, IN, CT, NC, WI, NJ, MN, WV, VA, or 50-state address)
+    into a standardized subject dict.
     """
     q = str(raw_query or "").strip()
     if not q:
+        return None
+
+    # 0. Land Portal property URL fast-path (decodes Base64 FIPS + APN automatically!)
+    lp_info = parse_landportal_url(q)
+    if lp_info:
+        lp_st = lp_info.get("state") or ""
+        lp_apn = lp_info.get("apn") or ""
+        lp_extra = lp_info.get("extra_text") or ""
+        if lp_st == "MD":
+            for cand in [lp_apn, lp_extra]:
+                if cand:
+                    md_hits = search_maryland_property(cand)
+                    if md_hits:
+                        return _normalize_maryland_subject(md_hits[0])
+        elif lp_st in ("AR", "IL", "CO", "IN"):
+            for cand in [lp_info.get("resolved_query"), lp_apn, lp_extra]:
+                if cand:
+                    ms_hits = search_parcel_intelligent(cand)
+                    if ms_hits:
+                        return _normalize_multistate_subject(ms_hits[0])
+        nw_hits = search_nationwide_property(q)
+        if nw_hits:
+            return _normalize_multistate_subject(nw_hits[0])
         return None
 
     county_hint, state_hint, cleaned_q = parse_query_intent(q)
@@ -1360,3 +1386,292 @@ def save_comp_report_to_obsidian(report: Dict[str, Any]) -> str:
     with open(out_path, "w", encoding="utf-8") as f:
         f.write("\n".join(md) + "\n")
     return out_path
+
+
+# ==============================================================================
+# LAND PORTAL COMP-FIRST -> OFFER BANDS -> $0-COST LEAD CAMPAIGN PIPELINE
+# ==============================================================================
+
+def _rounddown_1k(val: float) -> float:
+    if val <= 0:
+        return 0.0
+    if val < 5000:
+        return float(int(val // 100) * 100)
+    return float(int(val // 1000) * 1000)
+
+
+def compute_scaling_offer_bands(
+    erv: float,
+    is_vacant: bool,
+    fatal_flags: List[str],
+    caution_flags: List[str],
+    closing_costs: float = 2500.0,
+) -> Dict[str, Any]:
+    """
+    3-Band Land Offer Calculator (ROUNDDOWN to nearest $1,000, $10k min spread floor,
+    Assignment <= $20k vs Double Close > $20k).
+    """
+    if erv <= 0:
+        return {
+            "band": "N/A",
+            "opening_offer": 0.0,
+            "hard_mao": 0.0,
+            "est_wholesale_exit": 0.0,
+            "est_spread_at_open": 0.0,
+            "est_spread_at_mao": 0.0,
+            "exit_strategy": "VERIFY VALUE FIRST",
+            "verdict": "CONDITIONAL",
+            "verdict_reason": "No verified retail value yet — confirm local sold comps before offering.",
+        }
+
+    if erv < 100000:
+        band = "Band 1 (<$100k | 50% Open)"
+        open_pct, mao_pct, dispo_pct = 0.50, 0.55, 0.80
+    elif erv <= 250000:
+        band = "Band 2 ($100k-$250k | 50%-60%)"
+        open_pct, mao_pct, dispo_pct = 0.50, 0.60, 0.85
+    else:
+        band = "Band 3 (>$250k | 70%-80%)"
+        open_pct, mao_pct, dispo_pct = 0.70, 0.80, 0.90
+
+    est_wholesale = _rounddown_1k(erv * dispo_pct)
+    raw_open = _rounddown_1k(erv * open_pct)
+    raw_mao = _rounddown_1k(erv * mao_pct)
+    # Enforce $10k minimum spread floor where feasible (dispo - $10,000 - closing_costs)
+    spread_capped_mao = _rounddown_1k(max(0.0, est_wholesale - 10000.0 - closing_costs))
+    hard_mao = min(raw_mao, spread_capped_mao) if spread_capped_mao > 0 else raw_mao
+    opening_offer = min(raw_open, hard_mao) if hard_mao > 0 else raw_open
+    if opening_offer > 0 and hard_mao == opening_offer and raw_open >= 5000:
+        opening_offer = _rounddown_1k(hard_mao * 0.88)
+
+    spread_at_open = max(0.0, est_wholesale - opening_offer - closing_costs)
+    spread_at_mao = max(0.0, est_wholesale - hard_mao - closing_costs)
+
+    if spread_at_open > 20000:
+        exit_strategy = "DOUBLE CLOSE (Spread > $20k)"
+    elif spread_at_open >= 10000:
+        exit_strategy = "ASSIGNMENT CONTRACT (Spread <= $20k)"
+    else:
+        exit_strategy = "THIN SPREAD (< $10k) — Discount Further or Pass"
+
+    if fatal_flags or not is_vacant:
+        verdict = "PASS"
+        reason = "; ".join(fatal_flags or ["Improved lot (existing building)"])
+    elif spread_at_open < 10000:
+        verdict = "PASS"
+        reason = f"Projected spread (${spread_at_open:,.0f}) below $10,000 wholesale floor"
+    elif caution_flags:
+        verdict = "CONDITIONAL"
+        reason = "; ".join(caution_flags[:2])
+    else:
+        verdict = "GO"
+        reason = f"Clean vacant lot w/ ${spread_at_open:,.0f} est. spread at opening offer"
+
+    return {
+        "band": band,
+        "opening_offer": opening_offer,
+        "hard_mao": hard_mao,
+        "est_wholesale_exit": est_wholesale,
+        "est_spread_at_open": spread_at_open,
+        "est_spread_at_mao": spread_at_mao,
+        "exit_strategy": exit_strategy,
+        "verdict": verdict,
+        "verdict_reason": reason,
+    }
+
+
+def analyze_landportal_link(raw_query: str) -> Dict[str, Any]:
+    """
+    Comp-First Land Portal Link Analyzer ($0 Paid API spend):
+      1. Decode Land Portal URL (Base64 FIPS + APN + ll_uuid) or direct APN/address.
+      2. Pull live parcel GIS + 5 Pre-Offer Deal Killers + Live Comps FIRST.
+      3. Compute 3-Band Offer & MAO + GO / CONDITIONAL / PASS verdict.
+      4. Attach $0-cost Owner/Mailing, Multi-Lot Holdings, Free Skip-Trace Links & 1-Segment SMS Opener
+         ready for ReplySmart's built-in Skip Trace tab.
+    """
+    lp = parse_landportal_url(raw_query)
+    report = generate_comp_report(raw_query, allow_paid_api=False)
+    if not report:
+        return {
+            "status": "needs_address" if lp else "not_found",
+            "landportal": lp,
+            "query": raw_query,
+            "message": (
+                f"Decoded Land Portal parcel `{lp['apn']}` ({lp['state']} FIPS {lp['fips']}), "
+                f"but this town uses alternate CAMA IDs in statewide GIS. "
+                f"Re-run with the street address appended (e.g. `/lp <url> 123 Main St, Town, {lp['state']}`) "
+                f"or run your local Land Portal browser list pipeline."
+                if lp else f"Could not resolve parcel `{raw_query}`."
+            ),
+        }
+
+    s = report["subject"]
+    p = report["pricing"]
+    c = report["comps"]
+    ct = report["contact"]
+
+    # Screen 5 Pre-Offer Deal Killers + Unbuyable Entity Filter (Govt/Utility/Telecom/HOA)
+    fatal_flags: List[str] = []
+    caution_flags: List[str] = []
+    owner_u = str(s.get("owner") or "").upper()
+    if any(k in owner_u for k in (
+        "TOWN OF ", "CITY OF ", "STATE OF ", "COUNTY OF ", "UNITED STATES", "MUNICIPAL",
+        "LIGHT & POWER", "LIGHT AND POWER", "EVERSOURCE", "COMMUNICAT", "TELECOM",
+        "WATER CO", "FIRE DEPT", "RAILROAD", "RAILWAY", "HOMEOWNERS ASSOC", "CONDO ASSOC",
+    )):
+        fatal_flags.append(f"Government / Utility / Telecom / HOA Owner ({s.get('owner')})")
+    if not s.get("is_vacant", True):
+        fatal_flags.append(f"Existing Building/Structure (${float(s.get('imp_val') or 0):,.0f})")
+    fema_u = str(s.get("fema") or "").upper()
+    if "ZONE VE" in fema_u or "FLOODWAY" in fema_u:
+        fatal_flags.append(f"High-Risk Coastal/Floodway ({s.get('fema')})")
+    elif any(z in fema_u for z in ("ZONE AE", "ZONE A ", "ZONE AO", "ZONE AH")) or "SFHA=T" in fema_u:
+        caution_flags.append(f"FEMA 100-Yr Floodplain ({s.get('fema')})")
+    wet_u = str(s.get("wetland") or "").upper()
+    if wet_u and "NONE" not in wet_u and "VERIFY" not in wet_u:
+        caution_flags.append(f"USFWS Wetland ({s.get('wetland')})")
+    min_side = float(s.get("min_side_ft") or 999.0)
+    acres = float(s.get("acres") or 0.0)
+    if (0 < min_side < 35) or (0 < acres < 0.05):
+        fatal_flags.append(f"Narrow Sliver / Tiny Lot ({s.get('dims_ft')}, {acres:.3f} ac)")
+    addr_u = str(s.get("address") or "").strip().upper()
+    if not addr_u or addr_u.startswith("0 ") or not re.match(r"^\d+", addr_u):
+        caution_flags.append("Unaddressed lot — verify legal road access & utilities")
+    if not c.get("sold_comps"):
+        caution_flags.append("Verify 3 MLS sold comps on Zillow before final offer")
+
+    # Offer Bands computed strictly from comped ERV FIRST
+    offer_plan = compute_scaling_offer_bands(
+        erv=float(p.get("erv") or 0.0),
+        is_vacant=bool(s.get("is_vacant", True)),
+        fatal_flags=fatal_flags,
+        caution_flags=caution_flags,
+    )
+
+    # Multi-lot ownership check (CT fast town-scoped check)
+    other_lots: List[Dict[str, Any]] = []
+    if str(s.get("state") or "").upper() == "CT" and s.get("city") and s.get("owner"):
+        other_lots = fetch_ct_owner_other_parcels(s["city"], s["owner"], exclude_apn=s.get("apn", ""))
+
+    # Build 1-segment (<=125 chars) ReplySmart SMS opener (LLC-safe vs Individual)
+    city_lbl = s.get("city") or s.get("county") or "the area"
+    addr_lbl = s.get("address") or f"your lot in {city_lbl}"
+    is_ent = bool(ct.get("is_entity"))
+    first_nm = ct.get("first_name") or ""
+    if (not is_ent) and first_nm and len(first_nm) >= 2:
+        rs_sms = f"Hi {first_nm}, this is Chetan. I'm interested in your lot at {addr_lbl} in {city_lbl}. Have you considered selling?"
+    else:
+        rs_sms = f"Hi, this is Chetan. We're interested in your property at {addr_lbl} in {city_lbl}. Have you considered selling?"
+
+    return {
+        "status": "ok",
+        "landportal": lp,
+        "deal_killers": {"fatal": fatal_flags, "caution": caution_flags},
+        "offer_plan": offer_plan,
+        "other_parcels_same_owner": other_lots,
+        "replysmart_sms_1seg": rs_sms,
+        "report": report,
+    }
+
+
+def format_landportal_telegram_html(res: Dict[str, Any]) -> str:
+    """Render a compact Comp-First -> Offer Band -> $0-Cost Lead Card for Telegram (<3700 chars)."""
+    esc = html.escape
+    if res.get("status") != "ok":
+        lp = res.get("landportal") or {}
+        if lp:
+            return (
+                "🌐 <b>LAND PORTAL LINK DECODED (NEEDS STREET ADDRESS)</b>\n"
+                "━━━━━━━━━━━━━━━━━━━━\n"
+                f"• <b>State / FIPS:</b> <code>{esc(lp.get('state') or 'N/A')}</code> (<code>{esc(lp.get('fips') or 'N/A')}</code>)\n"
+                f"• <b>Decoded APN:</b> <code>{esc(lp.get('apn') or 'N/A')}</code>\n"
+                f"• <b>UUID:</b> <code>{esc(lp.get('ll_uuid') or 'N/A')}</code>\n\n"
+                "⚠️ <i>This town uses alternate CAMA IDs in statewide GIS.</i>\n"
+                f"👉 Re-send with the street address appended:\n"
+                f"<code>/lp {esc(lp.get('url', ''))} 123 Main St, City, {esc(lp.get('state') or 'CT')}</code>\n"
+                "<i>Or run your local Land Portal browser list pipeline to auto-read the card!</i>"
+            )
+        return f"❌ {esc(res.get('message') or 'Could not analyze Land Portal link.')}"
+
+    rep = res["report"]
+    s = rep["subject"]
+    c = rep["comps"]
+    p = rep["pricing"]
+    ct = rep["contact"]
+    op = res["offer_plan"]
+    dk = res["deal_killers"]
+    links = rep["share_links"]
+    ext = rep["external_links"]
+    other_lots = res.get("other_parcels_same_owner") or []
+
+    v_badge = "🟢 GO" if op["verdict"] == "GO" else ("🟡 CONDITIONAL" if op["verdict"] == "CONDITIONAL" else "🔴 PASS")
+    lines = [
+        f"🌐 <b>LAND PORTAL COMP-FIRST ANALYSIS — {v_badge}</b>",
+        "━━━━━━━━━━━━━━━━━━━━",
+        f"📍 <b>{esc(s['full_location'])}</b>",
+        f"🏷 <b>APN:</b> <code>{esc(s['apn'])}</code> | <b>{s['acres']:.3f} ac</b> ({esc(s['dims_ft'])})",
+        f"🏛 <b>Zone:</b> {esc(s['zoning'])} | <b>County Val:</b> ${s['county_val']:,.0f} (Land ${s['land_val']:,.0f})",
+        f"🌊 <b>FEMA:</b> {esc(s['fema'])} | 🌿 <b>Wetland:</b> {esc(s['wetland'])}",
+    ]
+    if s.get("last_sale_price", 0) > 0:
+        lines.append(f"📜 <b>Last Sale:</b> ${s['last_sale_price']:,.0f} on {esc(str(s.get('last_sale_date') or 'N/A'))}")
+
+    # Step 1: Deal Killers & Comps FIRST
+    lines.append("\n<b>1️⃣ COMP &amp; DEAL-KILLER SCREEN (FIRST)</b>")
+    if dk["fatal"]:
+        lines.append(f"⛔ <b>Fatal Flags:</b> {esc('; '.join(dk['fatal']))}")
+    elif dk["caution"]:
+        lines.append(f"⚠️ <b>Verify First:</b> {esc('; '.join(dk['caution'][:2]))}")
+    else:
+        lines.append("✅ <b>5-Point Screen:</b> Clean vacant lot (no flood/wetland/sliver/bldg traps)")
+
+    sold = c.get("sold_comps") or []
+    if sold:
+        lines.append(f"📊 <b>Live Sold Comps ({len(sold)} within {c.get('radius_miles', 1.0):.1f} mi):</b>")
+        for cp in sold[:3]:
+            lines.append(f"  • {esc(cp['address'][:28])} ({cp['acres']:.2f}ac): <b>${cp['price']:,.0f}</b> ({cp['distance_mi']:.1f}mi)")
+    else:
+        lines.append(f"📊 <b>Basis:</b> {esc(p.get('basis_method', 'Assessed / Area Comps'))} — <a href=\"{ext['zillow_sold']}\">Verify Zillow Sold</a>")
+
+    # Step 2: Suggested Campaign Offer Math
+    lines.extend([
+        "\n<b>2️⃣ SUGGESTED SELLER OFFER &amp; EXIT</b>",
+        f"💎 <b>Est. Retail (ERV):</b> <b>${p['erv']:,.0f}</b> (${p['erv_low']:,.0f}–${p['erv_high']:,.0f})",
+        f"📐 <b>Offer Tier:</b> {esc(op['band'])}",
+        f"🎯 <b>Opening Offer:</b> <b>${op['opening_offer']:,.0f}</b> | <b>Hard MAO:</b> <b>${op['hard_mao']:,.0f}</b>",
+        f"💰 <b>Est. Dispo:</b> ${op['est_wholesale_exit']:,.0f} | <b>Spread @ Open:</b> <b>${op['est_spread_at_open']:,.0f}</b>",
+        f"🔀 <b>Exit:</b> {esc(op['exit_strategy'])}",
+    ])
+
+    # Step 3: Free Owner / Mailing & ReplySmart Prep ($0 Paid API)
+    owner_tag = "🏢 Entity (LLC-Safe SMS)" if ct.get("is_entity") else "👤 Individual"
+    lines.extend([
+        "\n<b>3️⃣ LEAD CONTACT PREP ($0 PAID API)</b>",
+        f"• <b>Owner:</b> <code>{esc(ct.get('owner_clean') or s.get('owner') or 'See County')}</code> ({owner_tag})",
+        f"• <b>Mailing:</b> <code>{esc(ct.get('mailing_address') or s.get('mailing_address') or 'See County')}</code>",
+    ])
+    if other_lots:
+        extra_str = ", ".join(f"{x['address'] or x['apn']} (${x['appraised_land']+x['appraised_bldg']:,.0f})" for x in other_lots[:3])
+        lines.append(f"🔥 <b>Multi-Lot Owner ({len(other_lots)} more in town):</b> {esc(extra_str)}")
+
+    ll = ct.get("lookup_links") or {}
+    free_parts = []
+    if ll.get("reverse_mailing_tps"):
+        free_parts.append(f"<a href=\"{ll['reverse_mailing_tps']}\">TPS Mailing</a>")
+    if ll.get("reverse_mailing_fps"):
+        free_parts.append(f"<a href=\"{ll['reverse_mailing_fps']}\">FPS Mailing</a>")
+    if ll.get("truepeoplesearch"):
+        free_parts.append(f"<a href=\"{ll['truepeoplesearch']}\">TPS Name</a>")
+    if ll.get("sos_registry"):
+        free_parts.append(f"<a href=\"{ll['sos_registry']}\">State SOS</a>")
+    if free_parts:
+        lines.append("🔎 <b>Free Lookup:</b> " + " | ".join(free_parts))
+
+    lines.append(f"💬 <b>1-Seg SMS:</b> <code>{esc(res['replysmart_sms_1seg'])}</code>")
+    lines.append(
+        f"🔗 <a href=\"{links['investor_url']}\">Full Desk</a> | "
+        f"<a href=\"{ext['zillow_sold']}\">Zillow Sold</a> | "
+        f"<a href=\"{ext['google_maps']}\">Maps</a>"
+    )
+    lines.append(f"<i>$0 paid API used — ready for ReplySmart Skip Trace, or run <code>/contact {esc(s['apn'])}</code> for Tracerfy.</i>")
+    return "\n".join(lines)[:3950]

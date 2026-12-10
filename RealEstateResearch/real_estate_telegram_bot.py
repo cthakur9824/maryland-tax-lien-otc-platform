@@ -70,6 +70,8 @@ from comp_report_engine import (
     format_comp_telegram_html,
     save_comp_report_to_obsidian,
     _resolve_subject_parcel,
+    analyze_landportal_link,
+    format_landportal_telegram_html,
 )
 from skip_trace_engine import (
     get_owner_contact_intel,
@@ -1006,6 +1008,7 @@ BOT_MENU_COMMANDS = [
     {"command": "hybrid", "description": "🟡 Hybrid states (PA, OH, SC, AL, LA, MO, NY...)"},
     {"command": "state", "description": "📜 State playbook or lookup (/state TX)"},
     {"command": "comp", "description": "📊 Live GIS Comp & Offer Report + share links"},
+    {"command": "lp", "description": "🌐 Land Portal URL: Comp First -> Offer -> Lead"},
     {"command": "contact", "description": "📞 Owner contact, skip-trace & offer SMS"},
     {"command": "deed", "description": "📜 5-Deed Protection Guide & decision rule"},
     {"command": "checklist", "description": "☑️ Pre-Buy 5-Pt Lot Checklist (guide or live)"},
@@ -1325,6 +1328,34 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
 
                 elif cmd == "/counties":
                     send_telegram_message(BOT_TOKEN, chat_id, format_all_counties_overview_html())
+
+                elif cmd in ["/lp", "/landportal"]:
+                    if not args:
+                        send_telegram_message(
+                            BOT_TOKEN,
+                            chat_id,
+                            "🌐 <b>LAND PORTAL COMP-FIRST &amp; OFFER ANALYZER</b>\n"
+                            "━━━━━━━━━━━━━━━━━━━━\n"
+                            "Paste any <code>landportal.com/?property=...</code> link (or multiple links) to:\n"
+                            "1️⃣ Decode FIPS + APN &amp; screen 5 Pre-Offer Deal Killers\n"
+                            "2️⃣ Run live GIS comps &amp; calculate Opening Offer / Hard MAO / Exit Strategy\n"
+                            "3️⃣ Pull $0-cost Owner, Mailing, Multi-Lot Holdings, Free Lookup Links &amp; 1-Seg ReplySmart SMS\n\n"
+                            "<b>Examples:</b>\n"
+                            "• <code>/lp https://landportal.com/?property=...</code>\n"
+                            "• <code>/lp https://landportal.com/?property=... 50 Erwin Pl New Britain CT</code>\n"
+                            "• <code>/lp NBRI M:C6D B:198</code>"
+                        )
+                    else:
+                        lp_urls = re.findall(r"https?://(?:www\.)?landportal\.com[^\s<>\"']+", args, re.I)
+                        targets = lp_urls[:5] if len(lp_urls) > 1 else [args]
+                        for tq in targets:
+                            send_telegram_message(
+                                BOT_TOKEN,
+                                chat_id,
+                                f"🌐 <i>Running Comp-First Land Portal analysis ($0 paid API) for:</i> <code>{tq[:90]}</code>..."
+                            )
+                            lp_res = analyze_landportal_link(tq)
+                            send_telegram_message(BOT_TOKEN, chat_id, format_landportal_telegram_html(lp_res))
 
                 elif cmd in ["/comp", "/comps"]:
                     if not args:
@@ -1703,6 +1734,15 @@ def run_bot_loop(start_auto_sync: bool = True, send_startup_ping: bool = True):
 
                 elif cmd in ["/lookup", "/parcel", "/search"] or (not cmd.startswith("/") and len(text) > 3):
                     query = args if cmd.startswith("/") else text
+                    # 0. Auto-route pasted bare Land Portal URLs straight to Comp-First /lp analyzer ($0 paid API!)
+                    if "landportal.com" in query.lower():
+                        lp_urls = re.findall(r"https?://(?:www\.)?landportal\.com[^\s<>\"']+", query, re.I)
+                        targets = lp_urls[:5] if len(lp_urls) > 1 else [query]
+                        for tq in targets:
+                            send_telegram_message(BOT_TOKEN, chat_id, f"🌐 <i>Running Comp-First Land Portal analysis ($0 paid API)...</i>")
+                            lp_res = analyze_landportal_link(tq)
+                            send_telegram_message(BOT_TOKEN, chat_id, format_landportal_telegram_html(lp_res))
+                        continue
                     county_hint, state_hint, cleaned_q = parse_query_intent(query)
 
                     # 1. Intelligent Multi-State / Multi-County Search (Conejos CO, Gilpin CO, Gunnison CO, Fulton IN, + Live Portals)

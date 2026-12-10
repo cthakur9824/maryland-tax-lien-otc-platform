@@ -25,6 +25,7 @@ import os
 import re
 import html
 import math
+import base64
 import urllib.parse
 from typing import Dict, Any, List, Optional, Tuple
 import requests
@@ -821,7 +822,8 @@ CT_TOWN_ALIASES.update({
     "WDBR": "Woodbridge", "WDBY": "Woodbury", "WDST": "Woodstock",
     "KILL": "Killingly", "KLWT": "Killingworth",
     "HART": "Hartford", "HTFD": "Hartford", "HRLD": "Hartland", "HARW": "Harwinton",
-    "MANC": "Manchester", "MANS": "Mansfield", "MARL": "Marlborough",
+    "MANC": "Manchester", "MCHS": "Manchester", "MANS": "Mansfield", "MARL": "Marlborough",
+    "GRNB": "Granby", "GRAN": "Granby", "BLMF": "Bloomfield",
     "WALL": "Wallingford", "WLFD": "Wallingford", "NAUG": "Naugatuck",
     "GLAS": "Glastonbury", "ENFI": "Enfield", "SIMS": "Simsbury", "FARM": "Farmington",
     "MERI": "Meriden", "MILF": "Milford", "DANB": "Danbury", "FAIR": "Fairfield",
@@ -834,6 +836,8 @@ def parse_ct_mbl_query(raw_query: str) -> Optional[Dict[str, str]]:
     """
     Parse Connecticut SmartMLS / CAMA Map-Block-Lot formats into {town_sql, map, block, lot, unit}:
       - 'EWIN M:112 B:16 L:11'
+      - 'NBRI M:C6D B:198'  (2-part Map + Block towns like New Britain!)
+      - 'SUFF M:0001H B:00001 L:00010'
       - 'East Windsor M:112 B:16 L:11'
       - 'CT EWIN M:112 B:16 L:11'
       - 'M:112 B:16 L:11 East Windsor'
@@ -847,26 +851,28 @@ def parse_ct_mbl_query(raw_query: str) -> Optional[Dict[str, str]]:
     has_ct_prefix = bool(re.search(r"(?:^|\b)(?:CT|CONNECTICUT)(?:\b|$)", q_up))
     q_work = re.sub(r"^(?:CT|CONNECTICUT)[\s,:-]+|[\s,]+(?:CT|CONNECTICUT)$", "", q_up).strip()
 
-    # Pattern 1: Explicit M:<map> [B:<block>] L:<lot> [U:<unit>] (SmartMLS / CT Vision CAMA)
+    def _resolve_ct_town_from_rem(rem: str) -> str:
+        rem_clean = re.sub(r"[^A-Z\s]", "", rem).strip()
+        if not rem_clean:
+            return ""
+        if rem_clean in CT_TOWN_ALIASES:
+            return CT_TOWN_ALIASES[rem_clean]
+        for alias in sorted(CT_TOWN_ALIASES.keys(), key=len, reverse=True):
+            if len(alias) >= 4 and re.search(rf"\b{re.escape(alias)}\b", rem_clean):
+                return CT_TOWN_ALIASES[alias]
+        return ""
+
+    # Pattern 1A: Explicit M:<map> [B:<block>] L:<lot> [U:<unit>] (SmartMLS / CT Vision CAMA)
     m_mbl = re.search(
-        r"\bM(?:AP)?\s*[:#-]?\s*([A-Z0-9\.]+)"
-        r"(?:\s+B(?:L(?:OC)?K)?\s*[:#-]?\s*([A-Z0-9\.]+))?"
+        r"\bM(?:AP)?\s*[:#-]?\s*([A-Z0-9\.-]+)"
+        r"(?:\s+B(?:L(?:OC)?K)?\s*[:#-]?\s*([A-Z0-9\.-]+))?"
         r"\s+L(?:OT)?\s*[:#-]?\s*([A-Z0-9\.-]+)"
         r"(?:\s+U(?:NIT)?\s*[:#-]?\s*([A-Z0-9\.-]+))?",
         q_work,
     )
     if m_mbl:
         rem = (q_work[:m_mbl.start()] + " " + q_work[m_mbl.end():]).strip(" ,;-/")
-        rem_clean = re.sub(r"[^A-Z\s]", "", rem).strip()
-        town_sql = ""
-        if rem_clean:
-            if rem_clean in CT_TOWN_ALIASES:
-                town_sql = CT_TOWN_ALIASES[rem_clean]
-            else:
-                for alias in sorted(CT_TOWN_ALIASES.keys(), key=len, reverse=True):
-                    if len(alias) >= 4 and re.search(rf"\b{re.escape(alias)}\b", rem_clean):
-                        town_sql = CT_TOWN_ALIASES[alias]
-                        break
+        town_sql = _resolve_ct_town_from_rem(rem)
         # Require either valid CT town alias OR explicit CT marker (avoid hijacking MD "MAP 12 PARCEL 4"!)
         if town_sql or has_ct_prefix:
             return {
@@ -877,15 +883,33 @@ def parse_ct_mbl_query(raw_query: str) -> Optional[Dict[str, str]]:
                 "unit": (m_mbl.group(4) or "").strip(),
             }
 
+    # Pattern 1B: 2-part SmartMLS / CT CAMA M:<map> B:<block> (no L:<lot>, e.g. "NBRI M:C6D B:198")
+    m_mb = re.search(
+        r"\bM(?:AP)?\s*[:#-]?\s*([A-Z0-9\.]+)"
+        r"\s+B(?:L(?:OC)?K)?\s*[:#-]?\s*([A-Z0-9\.-]+)"
+        r"(?:\s+U(?:NIT)?\s*[:#-]?\s*([A-Z0-9\.-]+))?",
+        q_work,
+    )
+    if m_mb:
+        rem = (q_work[:m_mb.start()] + " " + q_work[m_mb.end():]).strip(" ,;-/")
+        town_sql = _resolve_ct_town_from_rem(rem)
+        if town_sql or has_ct_prefix:
+            return {
+                "town_sql": town_sql,
+                "map": m_mb.group(1).strip(),
+                "block": m_mb.group(2).strip(),
+                "lot": "",
+                "unit": (m_mb.group(3) or "").strip(),
+            }
+
     # Pattern 2: "<CT Town / SmartMLS 4-letter code> <map>[-/ ]<block>[-/ ]<lot>"
     for alias in sorted(CT_TOWN_ALIASES.keys(), key=len, reverse=True):
         if len(alias) < 4:
             continue
         m_t = re.match(rf"^{re.escape(alias)}[\s,:-]+(\d{{1,4}})[\s\-/](\d{{1,4}}[A-Z]?)[\s\-/](\d{{1,4}}[A-Z]?)$", q_work)
         if m_t:
-            # Avoid false hit on ambiguous non-CT 4-letter words unless CT prefix or full multi-word town or unmistakable code
             ambig = {"KENT", "LIME", "LYME", "AVON", "BATH", "EAST", "WEST", "ROCK", "DEEP", "WARR", "WASH", "PORT", "UNIO", "SALE", "ORAN", "MIDD", "MADI", "MONR", "MORR", "BERL", "BRIS", "CLIN", "COLU", "DERB", "DURH", "ESSE", "FAIR", "FRAN", "HAMP", "HART", "HEBR", "LEBA", "LISB", "MANS", "MILF", "NORF", "OXFO", "PLYM", "PUTN", "SHAR", "STER", "STRA", "VERN", "WOOD"}
-            if has_ct_prefix or (alias not in ambig and (" " in alias or alias in ("EWIN", "SWIN", "NHAV", "NBRI", "EHAR", "EHAF", "WHAR", "WHAF", "NLON", "NMIL", "NCAN", "NFAI", "NHAR", "NBRA", "NSTO", "EHAV", "EGRA", "EHAD", "EHAM", "ELYM", "WHAV", "WLOC", "WINL", "OLYM", "OSAY", "BFAL", "DRIV", "RHIL", "WTBY", "NRWK", "NRWC", "STAM", "WETH", "GLAS"))):
+            if has_ct_prefix or (alias not in ambig and (" " in alias or alias in ("EWIN", "SWIN", "NHAV", "NBRI", "EHAR", "EHAF", "WHAR", "WHAF", "NLON", "NMIL", "NCAN", "NFAI", "NHAR", "NBRA", "NSTO", "EHAV", "EGRA", "EHAD", "EHAM", "ELYM", "WHAV", "WLOC", "WINL", "OLYM", "OSAY", "BFAL", "DRIV", "RHIL", "WTBY", "NRWK", "NRWC", "STAM", "WETH", "GLAS", "SUFF"))):
                 return {
                     "town_sql": CT_TOWN_ALIASES[alias],
                     "map": m_t.group(1),
@@ -898,6 +922,67 @@ def parse_ct_mbl_query(raw_query: str) -> Optional[Dict[str, str]]:
 
 def is_ct_mbl_pattern(raw_query: str) -> bool:
     return parse_ct_mbl_query(raw_query) is not None
+
+
+FIPS_TO_STATE: Dict[str, str] = {
+    str(meta.get("fips") or "").zfill(2): code
+    for code, meta in US_STATES_50.items()
+    if meta.get("fips")
+}
+
+
+def parse_landportal_url(raw_query: str) -> Optional[Dict[str, Any]]:
+    """
+    Decode any Land Portal property URL into structured parcel identifiers without requiring login:
+      e.g. 'https://landportal.com/?property=Zmlwcz0wOTAwMyZsbF91dWlkPTI1NDQwNDQ1JmFwbj1TVUZGIE06MDAwMUggQjowMDAwMSBMOjAwMDEw'
+      -> {'url': ..., 'fips': '09003', 'state': 'CT', 'county_fips': '003', 'll_uuid': '25440445',
+          'apn': 'SUFF M:0001H B:00001 L:00010', 'ct_mbl': {...}, 'extra_text': '...'}
+    """
+    q = str(raw_query or "").strip()
+    if not q or "landportal.com" not in q.lower():
+        return None
+    m_url = re.search(r"https?://(?:www\.)?landportal\.com[^\s<>\"']+", q, re.I)
+    if not m_url:
+        return None
+    url_str = m_url.group(0).rstrip(".,);]")
+    extra_text = (q[:m_url.start()] + " " + q[m_url.end():]).strip()
+    try:
+        parsed = urllib.parse.urlparse(url_str)
+        qs = urllib.parse.parse_qs(parsed.query)
+        prop_tok = (qs.get("property") or [""])[0].strip()
+        if not prop_tok:
+            return None
+        # Decode Base64 (handle both standard & URL-safe + missing padding)
+        tok_padded = prop_tok + ("=" * (-len(prop_tok) % 4))
+        try:
+            decoded_bytes = base64.b64decode(tok_padded)
+        except Exception:
+            decoded_bytes = base64.urlsafe_b64decode(tok_padded)
+        decoded_str = decoded_bytes.decode("utf-8", errors="ignore").strip()
+        inner = urllib.parse.parse_qs(decoded_str)
+        fips = (inner.get("fips") or [""])[0].strip()
+        ll_uuid = (inner.get("ll_uuid") or inner.get("propertyid") or [""])[0].strip()
+        apn = (inner.get("apn") or [""])[0].strip()
+        state_code = FIPS_TO_STATE.get(fips[:2].zfill(2), "") if len(fips) >= 2 else ""
+        county_fips = fips[2:5] if len(fips) >= 5 else ""
+        ct_mbl = parse_ct_mbl_query(apn) if state_code == "CT" else None
+        if not ct_mbl and state_code == "CT" and apn:
+            ct_mbl = parse_ct_mbl_query(f"CT {apn}")
+        resolved_query = apn if state_code == "CT" else (f"{state_code} {apn}".strip() if (state_code and apn) else apn)
+        return {
+            "url": url_str,
+            "decoded_raw": decoded_str,
+            "fips": fips,
+            "state": state_code,
+            "county_fips": county_fips,
+            "ll_uuid": ll_uuid,
+            "apn": apn,
+            "ct_mbl": ct_mbl,
+            "resolved_query": resolved_query,
+            "extra_text": extra_text,
+        }
+    except Exception:
+        return None
 
 FEMA_NFHL_URL = "https://hazards.fema.gov/arcgis/rest/services/public/NFHL/MapServer/28/query"
 USFWS_NWI_URL = "https://fwspublicservices.wim.usgs.gov/wetlandsmapservice/rest/services/Wetlands/MapServer/0/query"
@@ -931,7 +1016,12 @@ def detect_us_state_from_query(raw_query: str) -> Optional[str]:
     if not q:
         return None
 
-    # 0. Connecticut SmartMLS / CAMA Map-Block-Lot IDs (e.g. "EWIN M:112 B:16 L:11")
+    # 0A. Land Portal property URLs (Base64 FIPS -> state code!)
+    lp = parse_landportal_url(q)
+    if lp and lp.get("state"):
+        return lp["state"]
+
+    # 0B. Connecticut SmartMLS / CAMA Map-Block-Lot IDs (e.g. "EWIN M:112 B:16 L:11", "NBRI M:C6D B:198")
     if is_ct_mbl_pattern(q):
         return "CT"
 
@@ -1527,25 +1617,140 @@ def _query_mn_prism_sql(geo_fallback: Dict[str, Any]) -> Optional[Dict[str, Any]
     return None
 
 
+def _query_ct_cama_street_sql(raw_query: str, geo_fallback: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
+    """
+    Exact SQL address lookup on Connecticut's 169-town CAMA layer before spatial point-intersect.
+    Prevents U.S. Census street-range geocoder drift (e.g. '50 Erwin Pl New Britain CT' landing on '42 ERWIN PL'!).
+    """
+    cfg = STATEWIDE_GIS_ENDPOINTS.get("CT")
+    if not cfg:
+        return None
+    q_up = re.sub(r"\s+", " ", str(raw_query or "").upper()).strip()
+    street_src = str((geo_fallback or {}).get("street") or "").strip().upper() or q_up
+    m_st = re.match(r"^(\d+)\s+([A-Z0-9\s]+?)(?:,|$)", street_src)
+    if not m_st:
+        m_st = re.search(r"\b(\d{1,6})\s+([A-Z][A-Z0-9]+(?:\s+[A-Z0-9]+)?)", q_up)
+    if not m_st:
+        return None
+    house_num = m_st.group(1).strip()
+    raw_street_words = [w for w in m_st.group(2).strip().split() if w not in ("ST", "STREET", "RD", "ROAD", "AVE", "AVENUE", "DR", "DRIVE", "LN", "LANE", "PL", "PLACE", "CT", "COURT", "CIR", "WAY", "BLVD", "TER", "PKWY", "HWY", "EXT", "N", "S", "E", "W", "NORTH", "SOUTH", "EAST", "WEST")]
+    street_core = (raw_street_words[0] if raw_street_words else m_st.group(2).split()[0]).replace("'", "").strip()
+    if len(street_core) < 3:
+        return None
+
+    # Resolve CT town name from geo_fallback city OR explicit town name inside raw_query
+    town_sql = ""
+    city_cand = re.sub(r"[^A-Z\s]", "", str((geo_fallback or {}).get("city") or "").upper()).strip()
+    if city_cand in CT_TOWN_ALIASES:
+        town_sql = CT_TOWN_ALIASES[city_cand]
+    if not town_sql:
+        for alias in sorted(CT_TOWN_ALIASES.keys(), key=len, reverse=True):
+            if len(alias) >= 4 and re.search(rf"\b{re.escape(alias)}\b", q_up):
+                town_sql = CT_TOWN_ALIASES[alias]
+                break
+    if not town_sql:
+        return None
+
+    where = f"UPPER(Town_Name) = '{town_sql.upper().replace(chr(39), '')}' AND UPPER(Location) LIKE '{house_num} %{street_core}%'"
+    try:
+        r = requests.get(
+            cfg["url"],
+            params={
+                "where": where,
+                "outFields": "*",
+                "returnGeometry": "true",
+                "outSR": "4326",
+                "resultRecordCount": 10,
+                "f": "json",
+            },
+            timeout=cfg["timeout"],
+        )
+        feats = r.json().get("features") or []
+        if not feats:
+            return None
+        parsed = [_parse_arcgis_feature_for_state("CT", f, geo_fallback=geo_fallback) for f in feats]
+        # Prefer exact house number + matching street core
+        for p in parsed:
+            loc_u = str(p.get("situs_address") or "").strip().upper()
+            if re.match(rf"^{re.escape(house_num)}\b", loc_u) and street_core in loc_u:
+                return p
+        return parsed[0]
+    except Exception:
+        return None
+
+
+def fetch_ct_owner_other_parcels(town_sql: str, owner_name: str, exclude_apn: str = "") -> List[Dict[str, Any]]:
+    """Fast town-scoped lookup of other CT parcels held by the same owner (detects adjacent/multi-lot holdings!)."""
+    cfg = STATEWIDE_GIS_ENDPOINTS.get("CT")
+    if not cfg or not town_sql or not owner_name:
+        return []
+    ow_clean = re.sub(r"[^A-Z0-9\s]", "", str(owner_name).upper()).strip()
+    tokens = [t for t in ow_clean.split() if len(t) >= 2][:2]
+    if not tokens:
+        return []
+    like_pat = "%" + "%".join(tokens) + "%"
+    excl = str(exclude_apn or "").strip().upper()
+    try:
+        r = requests.get(
+            cfg["url"],
+            params={
+                "where": f"UPPER(Town_Name) = '{town_sql.upper().replace(chr(39), '')}' AND UPPER(Owner) LIKE '{like_pat}'",
+                "outFields": "Parcel_ID,Location,Owner,Mailing_Address,Mailing_City,Mailing_State,Appraised_Land,Appraised_Building,Zone,Land_Acres,Sale_Date,Sale_Price",
+                "returnGeometry": "false",
+                "resultRecordCount": 15,
+                "f": "json",
+            },
+            timeout=10,
+        )
+        out = []
+        for ft in (r.json().get("features") or []):
+            a = ft.get("attributes") or {}
+            pid = str(a.get("Parcel_ID") or "").strip()
+            if excl and pid.upper() == excl:
+                continue
+            out.append({
+                "apn": pid,
+                "address": str(a.get("Location") or "").strip(),
+                "owner": str(a.get("Owner") or "").strip(),
+                "appraised_land": _safe_float(a.get("Appraised_Land")),
+                "appraised_bldg": _safe_float(a.get("Appraised_Building")),
+                "zone": str(a.get("Zone") or "").strip(),
+                "sale_price": _safe_float(a.get("Sale_Price")),
+                "sale_date": str(a.get("Sale_Date") or "")[:10],
+            })
+        return out
+    except Exception:
+        return []
+
+
 def query_statewide_gis_by_point(state_code: str, lat: float, lon: float, geo_fallback: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """
-    Query any of the 7 verified live statewide parcel GIS services:
+    Query any of the verified live statewide parcel GIS services:
       - MN PRISM: fast SQL lookup by county + house number + street core (non-spatial table)
-      - NC, WI, NJ, IN, WV, VA: exact 0m point intersect, with automatic 45m buffer fallback
-        (handles U.S. Census street-centerline geocoder points that sit in road right-of-way!)
+      - CT: exact SQL house-number + town lookup first (avoids Census street-range drift onto neighbor lots!)
+      - NC, WI, NJ, IN, WV, VA, CT: exact 0m point intersect, with automatic 60m buffer fallback
+        whenever 0m misses OR returns a neighbor with a different house number!
     """
     cfg = STATEWIDE_GIS_ENDPOINTS.get(state_code)
     if not cfg:
         return None
     if state_code == "MN":
         return _query_mn_prism_sql(geo_fallback or {}) if geo_fallback else None
+    if state_code == "CT" and geo_fallback:
+        ct_sql_hit = _query_ct_cama_street_sql(
+            f"{geo_fallback.get('street', '')} {geo_fallback.get('city', '')}",
+            geo_fallback=geo_fallback,
+        )
+        if ct_sql_hit:
+            return ct_sql_hit
     if not (lat and lon):
         return None
 
     target_street = str((geo_fallback or {}).get("street") or "").strip().upper()
     target_num = (re.match(r"^(\d+)", target_street).group(1) if re.match(r"^(\d+)", target_street) else "")
 
-    for dist_m in (0, 45):
+    fallback_zero_hit: Optional[Dict[str, Any]] = None
+    for dist_m in (0, 60):
         try:
             params = {
                 "geometry": f"{lon},{lat}",
@@ -1555,7 +1760,7 @@ def query_statewide_gis_by_point(state_code: str, lat: float, lon: float, geo_fa
                 "outFields": "*",
                 "returnGeometry": "true",
                 "outSR": "4326",
-                "resultRecordCount": 1 if dist_m == 0 else 6,
+                "resultRecordCount": 1 if dist_m == 0 else 10,
                 "f": "json",
             }
             if dist_m > 0:
@@ -1566,45 +1771,67 @@ def query_statewide_gis_by_point(state_code: str, lat: float, lon: float, geo_fa
             if not feats:
                 continue
             parsed = [_parse_arcgis_feature_for_state(state_code, f, geo_fallback=geo_fallback) for f in feats]
-            if len(parsed) == 1:
-                return parsed[0]
-            # Pick best match: exact street-number match first, otherwise nearest polygon centroid
             if target_num:
                 for p in parsed:
                     if re.match(rf"^{re.escape(target_num)}\b", str(p.get("situs_address") or "").strip()):
                         return p
+                # On dist_m == 0, if the single returned polygon has a DIFFERENT house number (geocoder drift!),
+                # save it as fallback and keep going to the 60m buffer pass to find the true house number!
+                if dist_m == 0 and parsed:
+                    fallback_zero_hit = parsed[0]
+                    continue
+            elif len(parsed) == 1:
+                return parsed[0]
             parsed.sort(key=lambda p: _haversine_miles(lat, lon, p["lat"], p["lon"]))
             return parsed[0]
         except Exception:
             continue
-    return None
+    return fallback_zero_hit
 
 
 def query_ct_cama_mbl(mbl: Dict[str, str]) -> Optional[Dict[str, Any]]:
-    """Query official 2026 Connecticut 169-town CAMA & Parcel API by Town + Map/Block/Lot."""
+    """Query official 2026 Connecticut 169-town CAMA & Parcel API by Town + Map/Block/Lot (supports 3-part M:B:L and 2-part M:B)."""
     cfg = STATEWIDE_GIS_ENDPOINTS["CT"]
     town_sql = (mbl.get("town_sql") or "").replace("'", "").strip()
     mp = (mbl.get("map") or "").replace("'", "").strip().upper()
     bk = (mbl.get("block") or "").replace("'", "").strip().upper()
     lt = (mbl.get("lot") or "").replace("'", "").strip().upper()
-    if not (mp and lt):
+    if not (mp and (lt or bk)):
         return None
 
     mp_s = mp.lstrip("0") or mp
     bk_s = (bk.lstrip("0") or bk) if bk else ""
-    lt_s = lt.lstrip("0") or lt
+    lt_s = (lt.lstrip("0") or lt) if lt else ""
     town_clause = f"UPPER(Town_Name) = '{town_sql.upper()}' AND " if town_sql else ""
 
-    if bk_s:
-        like_pat = f"%{mp_s}%{bk_s}%{lt_s}%"
-        target_nums = [int(x) for x in (mp_s, bk_s, lt_s) if x.isdigit()]
-    else:
-        like_pat = f"%{mp_s}%{lt_s}%"
-        target_nums = [int(x) for x in (mp_s, lt_s) if x.isdigit()]
+    parts = [p for p in (mp_s, bk_s, lt_s) if p]
+    like_pat = "%" + "%".join(parts) + "%"
+    target_nums = [int(x) for x in parts if x.isdigit()]
+    exact_space_id = " ".join(parts)
+    exact_dash_id = "-".join(parts)
+
+    # Combine exact equality candidates into 1 fast query, and LIKE candidates into 1 fast query (max 2 HTTP calls!)
+    exact_ors = [
+        f"UPPER(Parcel_ID) = '{exact_space_id}'",
+        f"UPPER(Parcel_ID) = '{exact_dash_id}'",
+    ]
+    like_ors = [
+        f"UPPER(Parcel_ID) LIKE '{like_pat}'",
+    ]
+    # CT Street-Block + Lot CAMA schemas (e.g. Glastonbury Link='53200018W'/'10400009F', Manchester PID='564500131')
+    if town_clause and bk and lt and len(bk) >= 3 and bk.isdigit():
+        lt_alnum = re.sub(r"[^A-Z0-9]", "", lt)
+        lt_nodir = re.sub(r"^[NSEW](?=\d)", "", lt_alnum)
+        lt_core = lt_nodir.lstrip("0") or lt_nodir
+        if lt_core:
+            exact_ors.append(f"UPPER(Link) = '{bk}{lt_nodir}'")
+            exact_ors.append(f"UPPER(Parcel_ID) = '{bk}{lt_nodir}'")
+            like_ors.append(f"UPPER(Link) LIKE '{bk}%{lt_core}'")
+            like_ors.append(f"UPPER(Parcel_ID) LIKE '{bk}%{lt_core}'")
 
     where_candidates = [
-        f"{town_clause}UPPER(Parcel_ID) LIKE '{like_pat}'",
-        f"{town_clause}UPPER(CAMA_Link) LIKE '{like_pat}'",
+        f"{town_clause}(" + " OR ".join(exact_ors) + ")",
+        f"{town_clause}(" + " OR ".join(like_ors) + ")",
     ]
     for wc in where_candidates:
         try:
@@ -1618,7 +1845,7 @@ def query_ct_cama_mbl(mbl: Dict[str, str]) -> Optional[Dict[str, Any]]:
                     "resultRecordCount": 20,
                     "f": "json",
                 },
-                timeout=cfg["timeout"],
+                timeout=10,
             )
             feats = r.json().get("features") or []
             if not feats:
@@ -1626,12 +1853,18 @@ def query_ct_cama_mbl(mbl: Dict[str, str]) -> Optional[Dict[str, Any]]:
 
             def _score_ct(ft):
                 pid = str((ft.get("attributes") or {}).get("Parcel_ID") or "").strip().upper()
+                pid_norm = re.sub(r"[\s\-/]+", " ", pid)
+                if pid_norm == exact_space_id:
+                    return -1
+                toks = [t.lstrip("0") or t for t in re.split(r"[\s\-/]+", pid) if t]
+                if toks == parts:
+                    return 0
                 nums = [int(x) for x in re.findall(r"\d+", pid)]
                 if target_nums and nums == target_nums:
-                    return 0
-                if target_nums and len(nums) >= len(target_nums) and nums[:len(target_nums)] == target_nums:
                     return 1
-                return 2 + abs(len(pid) - len(like_pat))
+                if target_nums and len(nums) >= len(target_nums) and nums[:len(target_nums)] == target_nums:
+                    return 2
+                return 3 + abs(len(pid) - len(exact_space_id))
 
             feats.sort(key=_score_ct)
             return _parse_arcgis_feature_for_state("CT", feats[0])
@@ -1723,19 +1956,31 @@ def fetch_statewide_gis_comps(subj: Dict[str, Any]) -> Dict[str, Any]:
     subj_is_res = bool(re.search(r"\bRES\b|\bRESIDENTIAL\b|\bZONE\s+R[\-\d]|\bR[\-\d]\b|\b100\b", subj_zone_up)) and not any(k in subj_zone_up for k in ("COMM", "IND", "EXEMPT", "RETAIL", "OFFICE", "WAREHOUSE"))
     comm_ind_tokens = ("COMM", "IND ", "INDUSTRIAL", "BUSINESS", "RETAIL", "OFFICE", "WAREHOUSE", "EXEMPT", "MUNICIPAL", "ZONE B-", "ZONE M-", "ZONE I-", "ZONE C-", "CLASS 4A", "CLASS 4B", "CLASS 15")
 
-    def _is_compatible_comp(comp_ac: float, comp_zone: str, comp_price: float, comp_val: float) -> bool:
+    def _is_recent_sale(sale_date_str: str, min_year: int = 2023) -> bool:
+        """Reject stale pre-2023 historical sales (e.g. 1998/2004/2012) so comps reflect current market pricing."""
+        s = str(sale_date_str or "").strip()
+        if not s or s.lower() in ("recorded", "live gis roll", "n/a"):
+            return True
+        m_yr = re.search(r"(19\d{2}|20\d{2})", s)
+        if not m_yr:
+            return True
+        return int(m_yr.group(1)) >= min_year
+
+    def _is_compatible_comp(comp_ac: float, comp_zone: str, comp_price: float, comp_val: float, sale_date: str = "") -> bool:
+        if sale_date and not _is_recent_sale(sale_date):
+            return False
         cz = str(comp_zone or "").upper()
         if subj_is_res and any(tok in cz for tok in comm_ind_tokens):
             return False
         if subj_ac > 0 and comp_ac > 0:
             lo_ac = max(0.02, subj_ac * 0.22)
-            hi_ac = max(2.0, subj_ac * 4.5)
+            hi_ac = max(2.0, subj_ac * 4.0)
             if comp_ac < lo_ac or comp_ac > hi_ac:
                 return False
         if subj_val >= 5000 and comp_price > 0:
-            if comp_price > subj_val * 5.0 or comp_price < subj_val * 0.15:
+            if comp_price > subj_val * 3.0 or comp_price < subj_val * 0.20:
                 return False
-        if comp_val >= 5000 and comp_price > comp_val * 4.5:
+        if comp_val >= 5000 and comp_price > comp_val * 3.5:
             return False
         return True
 
@@ -1851,7 +2096,7 @@ def fetch_statewide_gis_comps(subj: Dict[str, Any]) -> Dict[str, Any]:
                 if st in ("NJ", "CT") and sp >= 5000:
                     if is_vacant and imp > 25000:
                         pass
-                    elif _is_compatible_comp(ac, p["prop_type"], sp, tot):
+                    elif _is_compatible_comp(ac, p["prop_type"], sp, tot, sale_date=p["sale_date"]):
                         sold_comps.append({
                             "apn": apn,
                             "address": p["situs_address"],
@@ -1920,7 +2165,7 @@ def fetch_statewide_gis_comps(subj: Dict[str, Any]) -> Dict[str, Any]:
                     apn = p["parcel"].upper()
                     if not apn or apn == subj_apn or apn in seen_s or p["imp_val"] > 25000:
                         continue
-                    if not _is_compatible_comp(p["acres"], p["prop_type"], p["sale_price"], p["actual_val"]):
+                    if not _is_compatible_comp(p["acres"], p["prop_type"], p["sale_price"], p["actual_val"], sale_date=p["sale_date"]):
                         continue
                     seen_s.add(apn)
                     dist = _haversine_miles(lat, lon, p["lat"], p["lon"])
@@ -2036,6 +2281,16 @@ def search_nationwide_property(raw_query: str, state_override: Optional[str] = N
     if not q or len(q) < 3:
         return []
 
+    # 0. Decode Land Portal URLs automatically (e.g. https://landportal.com/?property=<base64>)
+    lp_info = parse_landportal_url(q)
+    lp_extra_addr = ""
+    if lp_info:
+        if lp_info.get("state") and not state_override:
+            state_override = lp_info["state"]
+        lp_extra_addr = lp_info.get("extra_text") or ""
+        if lp_info.get("resolved_query"):
+            q = lp_info["resolved_query"]
+
     st_code = normalize_state_code(state_override) if state_override else detect_us_state_from_query(q)
     cleaned_token = q
     if st_code:
@@ -2045,16 +2300,31 @@ def search_nationwide_property(raw_query: str, state_override: Optional[str] = N
     rec: Optional[Dict[str, Any]] = None
     geo: Optional[Dict[str, Any]] = None
 
-    # A0. Connecticut SmartMLS / CAMA Map-Block-Lot fast path (e.g. "EWIN M:112 B:16 L:11")
+    # A0. Connecticut SmartMLS / CAMA Map-Block-Lot fast path (e.g. "EWIN M:112 B:16 L:11", "NBRI M:C6D B:198")
     ct_mbl = parse_ct_mbl_query(q if st_code != "CT" else f"CT {cleaned_token}")
     if ct_mbl:
         st_code = "CT"
         rec = query_ct_cama_mbl(ct_mbl)
+        # If town uses alternate CAMA IDs (like Suffield/Bloomfield/Granby) and user passed a street address after the URL, use it;
+        # otherwise short-circuit immediately instead of sending raw "SUFF M:00012..." to Census/Nominatim!
+        if not rec:
+            if lp_extra_addr:
+                q = lp_extra_addr
+                cleaned_token = lp_extra_addr
+            else:
+                return []
+
+    # A0b. Connecticut exact SQL street-address lookup BEFORE Census geocoder (prevents 50 Erwin Pl -> 42 Erwin Pl drift!)
+    if not rec and st_code == "CT" and re.search(r"\b\d{1,6}\s+[A-Za-z]{3,}", cleaned_token):
+        rec = _query_ct_cama_street_sql(cleaned_token)
 
     # A. If query looks like a pure APN/PIN (mostly digits/dashes, no street words) and state has live GIS -> direct attribute lookup first!
     looks_like_apn = bool(re.match(r"^[A-Z0-9\-\.\s/:]{5,30}$", cleaned_token, re.I) and sum(c.isdigit() for c in cleaned_token) >= 5 and not re.search(r"\b(st|street|ave|rd|road|dr|drive|ln|lane|blvd|ct|way|pl|cir|hwy)\b", cleaned_token, re.I))
     if not rec and st_code in STATEWIDE_GIS_ENDPOINTS and looks_like_apn:
         rec = query_statewide_gis_by_apn_or_text(st_code, cleaned_token)
+        if not rec and lp_extra_addr:
+            q = lp_extra_addr
+            cleaned_token = lp_extra_addr
 
     # B. Geocode via Universal 3,143-County U.S. Census Geocoder (+ Nominatim fallback)
     if not rec:
@@ -2062,6 +2332,10 @@ def search_nationwide_property(raw_query: str, state_override: Optional[str] = N
         if st_code and not re.search(rf"\b{st_code}\b|\b{re.escape(US_STATES_50[st_code]['name'])}\b", q, re.I):
             geo_query = f"{cleaned_token}, {st_code}"
         geo = geocode_us_address_live(geo_query)
+        if geo:
+            # Guard: if Land Portal FIPS or explicit override locked the state (e.g. CT), never accept a cross-state geocoder hit (like "Suffield Ct, Charlotte NC")!
+            if lp_info and lp_info.get("state") and geo.get("state") and geo["state"].upper() != lp_info["state"].upper():
+                geo = None
         if geo:
             st_code = geo.get("state") or st_code
             if st_code in STATEWIDE_GIS_ENDPOINTS:
