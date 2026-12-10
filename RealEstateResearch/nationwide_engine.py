@@ -1723,13 +1723,112 @@ def fetch_ct_owner_other_parcels(town_sql: str, owner_name: str, exclude_apn: st
         return []
 
 
+STATEWIDE_SQL_ADDR_SCHEMA: Dict[str, Dict[str, str]] = {
+    "NC": {"county": "cntyname", "addr": "siteadd", "city": "scity"},
+    "WI": {"county": "CONAME", "addr": "SITEADRESS", "city": "PLACENAME"},
+    "NJ": {"county": "COUNTY", "addr": "PROP_LOC", "city": "MUN_NAME"},
+    "IN": {"county": "tax_county", "addr": "prop_add", "city": "prop_city"},
+    "WV": {"county": "", "addr": "FullPhysicalAddress", "city": ""},
+}
+
+
+def _query_statewide_gis_street_sql(state_code: str, geo_fallback: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    Exact county-indexed SQL street-address lookup for NC, WI, NJ, IN, WV before trusting Census spatial intersect.
+    Eliminates 100m-300m Census street-range geocoder drift in rural & new subdivisions
+    (e.g. '1919 FUNNY CIDE DR, Waxhaw NC' drifting 177m onto '10000 STRIKE THE GOLD LN'!).
+    """
+    schema = STATEWIDE_SQL_ADDR_SCHEMA.get(state_code)
+    cfg = STATEWIDE_GIS_ENDPOINTS.get(state_code)
+    if not schema or not cfg or not geo_fallback:
+        return None
+
+    street_src = str(geo_fallback.get("street") or "").strip().upper()
+    m_st = re.match(r"^(\d+)\s+([A-Z0-9\s]+?)(?:,|$)", street_src)
+    if not m_st:
+        return None
+    house_num = m_st.group(1).strip()
+    stop_words = {
+        "ST", "STREET", "RD", "ROAD", "AVE", "AVENUE", "DR", "DRIVE", "LN", "LANE",
+        "PL", "PLACE", "CT", "COURT", "CIR", "WAY", "BLVD", "TER", "PKWY", "HWY",
+        "TRL", "TRAIL", "EXT", "N", "S", "E", "W", "NE", "NW", "SE", "SW",
+        "NORTH", "SOUTH", "EAST", "WEST",
+    }
+    words = [w.replace("'", "") for w in m_st.group(2).strip().split() if w not in stop_words and len(w) >= 3]
+    if not words:
+        return None
+    street_core = words[0]
+    street_second = words[1] if len(words) > 1 else ""
+
+    county_clean = re.sub(r"\s+(COUNTY|PARISH|BOROUGH|CITY)$", "", str(geo_fallback.get("county") or "").upper()).replace("'", "").strip()
+    city_clean = str(geo_fallback.get("city") or "").upper().replace("'", "").strip()
+
+    clauses = []
+    if schema["county"] and county_clean:
+        clauses.append(f"UPPER({schema['county']}) = '{county_clean}'")
+    addr_col = schema["addr"]
+    if street_second:
+        clauses.append(f"UPPER({addr_col}) LIKE '{house_num}%{street_core}%{street_second}%'")
+    else:
+        clauses.append(f"UPPER({addr_col}) LIKE '{house_num}%{street_core}%'")
+
+    where = " AND ".join(clauses)
+    try:
+        r = requests.get(
+            cfg["url"],
+            params={
+                "where": where,
+                "outFields": "*",
+                "returnGeometry": "true",
+                "outSR": "4326",
+                "resultRecordCount": 10,
+                "f": "json",
+            },
+            timeout=10,
+        )
+        feats = r.json().get("features") or []
+        if not feats and street_second:
+            # Retry with just primary street core if second word was abbreviated
+            clauses[-1] = f"UPPER({addr_col}) LIKE '{house_num}%{street_core}%'"
+            r = requests.get(
+                cfg["url"],
+                params={
+                    "where": " AND ".join(clauses),
+                    "outFields": "*",
+                    "returnGeometry": "true",
+                    "outSR": "4326",
+                    "resultRecordCount": 10,
+                    "f": "json",
+                },
+                timeout=10,
+            )
+            feats = r.json().get("features") or []
+        if not feats:
+            return None
+        parsed = [_parse_arcgis_feature_for_state(state_code, f, geo_fallback=geo_fallback) for f in feats]
+        # Exact house number + street core + city match first
+        for p in parsed:
+            loc_u = str(p.get("situs_address") or "").strip().upper()
+            p_city = str(p.get("city") or "").strip().upper()
+            if re.match(rf"^{re.escape(house_num)}\b", loc_u) and street_core in loc_u:
+                if (not city_clean) or (not p_city) or (city_clean in p_city) or (p_city in city_clean):
+                    return p
+        for p in parsed:
+            loc_u = str(p.get("situs_address") or "").strip().upper()
+            if re.match(rf"^{re.escape(house_num)}\b", loc_u) and street_core in loc_u:
+                return p
+        return None
+    except Exception:
+        return None
+
+
 def query_statewide_gis_by_point(state_code: str, lat: float, lon: float, geo_fallback: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
     """
     Query any of the verified live statewide parcel GIS services:
       - MN PRISM: fast SQL lookup by county + house number + street core (non-spatial table)
-      - CT: exact SQL house-number + town lookup first (avoids Census street-range drift onto neighbor lots!)
-      - NC, WI, NJ, IN, WV, VA, CT: exact 0m point intersect, with automatic 60m buffer fallback
-        whenever 0m misses OR returns a neighbor with a different house number!
+      - CT / NC / WI / NJ / IN / WV: exact county/town-indexed SQL house-number + street-core lookup FIRST
+        (completely eliminates 100m-300m Census street-range geocoder drift onto neighbor streets!)
+      - Spatial point-intersect fallback (0m -> 60m buffer) requiring exact house-number + street-core match when known.
     """
     cfg = STATEWIDE_GIS_ENDPOINTS.get(state_code)
     if not cfg:
@@ -1743,11 +1842,17 @@ def query_statewide_gis_by_point(state_code: str, lat: float, lon: float, geo_fa
         )
         if ct_sql_hit:
             return ct_sql_hit
+    if state_code in STATEWIDE_SQL_ADDR_SCHEMA and geo_fallback:
+        sql_hit = _query_statewide_gis_street_sql(state_code, geo_fallback)
+        if sql_hit:
+            return sql_hit
     if not (lat and lon):
         return None
 
     target_street = str((geo_fallback or {}).get("street") or "").strip().upper()
     target_num = (re.match(r"^(\d+)", target_street).group(1) if re.match(r"^(\d+)", target_street) else "")
+    st_words = [w for w in re.sub(r"^\d+\s+", "", target_street).split() if len(w) >= 3 and w not in ("ST", "RD", "AVE", "DR", "LN", "PL", "CT", "WAY", "BLVD", "NORTH", "SOUTH", "EAST", "WEST")]
+    target_core = st_words[0] if st_words else ""
 
     fallback_zero_hit: Optional[Dict[str, Any]] = None
     for dist_m in (0, 60):
@@ -1773,9 +1878,10 @@ def query_statewide_gis_by_point(state_code: str, lat: float, lon: float, geo_fa
             parsed = [_parse_arcgis_feature_for_state(state_code, f, geo_fallback=geo_fallback) for f in feats]
             if target_num:
                 for p in parsed:
-                    if re.match(rf"^{re.escape(target_num)}\b", str(p.get("situs_address") or "").strip()):
+                    loc_u = str(p.get("situs_address") or "").strip().upper()
+                    if re.match(rf"^{re.escape(target_num)}\b", loc_u) and ((not target_core) or (target_core in loc_u)):
                         return p
-                # On dist_m == 0, if the single returned polygon has a DIFFERENT house number (geocoder drift!),
+                # On dist_m == 0, if the single returned polygon has a DIFFERENT house number/street (geocoder drift!),
                 # save it as fallback and keep going to the 60m buffer pass to find the true house number!
                 if dist_m == 0 and parsed:
                     fallback_zero_hit = parsed[0]
