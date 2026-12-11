@@ -1979,8 +1979,56 @@ def query_ct_cama_mbl(mbl: Dict[str, str]) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _build_apn_variants(clean: str) -> Dict[str, Any]:
+    """
+    Build normalized APN/PIN lookup variants for statewide GIS layers so dashed, spaced,
+    dotted, underscored, or un-punctuated parcel IDs match seamlessly across states
+    (e.g. NC '09-204-037' -> '09204037', NJ '0102-101-5' -> '0102_101_5', WV/IN/VA/WI/CT).
+    """
+    raw = str(clean or "").replace("'", "").strip().upper()
+    compact = re.sub(r"[\-\s\._/]+", "", raw)
+    parts = [p for p in re.split(r"[\-\s\._/]+", raw) if p]
+
+    exact: List[str] = []
+    for cand in [
+        raw,
+        compact,
+        "-".join(parts) if len(parts) >= 2 else "",
+        " ".join(parts) if len(parts) >= 2 else "",
+        "_".join(parts) if len(parts) >= 2 else "",
+        ".".join(parts) if len(parts) >= 2 else "",
+    ]:
+        if cand and cand not in exact:
+            exact.append(cand)
+
+    # Leading-zero-trimmed dashed/spaced variants (common in VA/CT/NJ county rolls)
+    if len(parts) >= 2:
+        no_lz = [p.lstrip("0") or p for p in parts]
+        if no_lz != parts and sum(len(x) for x in no_lz) >= 4:
+            for cand in ("-".join(no_lz), " ".join(no_lz), "_".join(no_lz)):
+                if cand and cand not in exact:
+                    exact.append(cand)
+
+    digit_cnt = sum(c.isdigit() for c in compact)
+    like_pat = "%".join(parts) if (len(parts) >= 2 and digit_cnt >= 5) else ""
+    is_pure_punct_id = bool(re.match(r"^[A-Z0-9\-\._/]+$", raw)) and digit_cnt >= 4 and (" " not in raw)
+    return {
+        "raw": raw,
+        "compact": compact,
+        "parts": parts,
+        "exact": exact,
+        "like_pat": like_pat,
+        "is_pure_punct_id": is_pure_punct_id,
+    }
+
+
+def _sql_in_list(vals: List[str]) -> str:
+    safe = [v.replace("'", "") for v in vals if v]
+    return ", ".join(f"'{v}'" for v in safe)
+
+
 def query_statewide_gis_by_apn_or_text(state_code: str, token: str) -> Optional[Dict[str, Any]]:
-    """Direct APN, CT Map/Block/Lot, or street-address query on the 8 verified statewide parcel GIS layers."""
+    """Direct APN (dash/space/dot/underscore normalized), CT Map/Block/Lot, or street-address query on the 8 statewide GIS layers."""
     cfg = STATEWIDE_GIS_ENDPOINTS.get(state_code)
     if not cfg or not token:
         return None
@@ -1994,23 +2042,69 @@ def query_statewide_gis_by_apn_or_text(state_code: str, token: str) -> Optional[
     if not clean:
         return None
 
-    where_clauses = []
-    if state_code == "NC":
-        where_clauses = [f"UPPER(parno) = '{clean}'", f"UPPER(altparno) = '{clean}'", f"UPPER(siteadd) LIKE '{clean[:24]}%'"]
-    elif state_code == "WI":
-        where_clauses = [f"UPPER(PARCELID) = '{clean}'", f"UPPER(TAXPARCELID) = '{clean}'", f"UPPER(SITEADRESS) LIKE '{clean[:24]}%'"]
-    elif state_code == "NJ":
-        where_clauses = [f"UPPER(PAMS_PIN) = '{clean}'", f"UPPER(GIS_PIN) = '{clean}'", f"UPPER(PROP_LOC) LIKE '{clean[:24]}%'"]
-    elif state_code == "MN":
-        where_clauses = [f"UPPER(state_pin) = '{clean}'", f"UPPER(fips_pid_join) LIKE '%{clean}%'"]
-    elif state_code == "IN":
-        where_clauses = [f"UPPER(state_parcel_id) = '{clean}'", f"UPPER(parcel_id) = '{clean}'", f"UPPER(prop_add) LIKE '{clean[:24]}%'"]
-    elif state_code == "WV":
-        where_clauses = [f"UPPER(CleanParcelID) = '{clean}'", f"UPPER(GISPID) = '{clean}'", f"UPPER(FullPhysicalAddress) LIKE '{clean[:24]}%'"]
-    elif state_code == "VA":
-        where_clauses = [f"UPPER(PARCELID) = '{clean}'", f"UPPER(VGIN_QPID) = '{clean}'"]
-    elif state_code == "CT":
-        where_clauses = [f"UPPER(Parcel_ID) = '{clean}'", f"UPPER(CAMA_Link) = '{clean}'", f"UPPER(Location) LIKE '{clean[:24]}%'"]
+    # Map each statewide GIS layer: (primary_str_col, secondary_str_cols, addr_col, suffix_str_col, numeric_id_col)
+    # Verified live against all 8 ArcGIS REST schemas (VA VGIN_QPID is esriFieldTypeDouble, NOT string!)
+    apn_schema = {
+        "NC": ("parno", ["altparno", "nparno"], "siteadd", "nparno", ""),
+        "WI": ("PARCELID", ["TAXPARCELID", "STATEID"], "SITEADRESS", "STATEID", ""),
+        "NJ": ("PAMS_PIN", ["GIS_PIN"], "PROP_LOC", "", ""),
+        "MN": ("state_pin", ["fips_pid_join"], "", "fips_pid_join", ""),
+        "IN": ("state_parcel_id", ["parcel_id"], "prop_add", "", ""),
+        "WV": ("CleanParcelID", ["GISPID"], "FullPhysicalAddress", "GISPID", ""),
+        "VA": ("PARCELID", [], "", "", "VGIN_QPID"),
+        "CT": ("Parcel_ID", ["CAMA_Link", "Link"], "Location", "CAMA_Link", ""),
+    }
+    schema_entry = apn_schema.get(state_code)
+    if not schema_entry:
+        return None
+    primary_col, sec_cols, addr_col, suffix_col, num_col = schema_entry
+
+    # If caller passed a street address (e.g. Step C fallback "1919 FUNNY CIDE DR"), NEVER run APN queries against 5M-row parcel ID columns!
+    is_street_text = bool(
+        re.match(r"^\d+\s+[A-Z]{2,}", clean)
+        or re.search(r"\b(ST|STREET|AVE|AVENUE|RD|ROAD|DR|DRIVE|LN|LANE|BLVD|CT|COURT|WAY|PL|PLACE|CIR|HWY|PKWY|TRL)\b", clean)
+    )
+
+    v = _build_apn_variants(clean)
+    exact_sql = _sql_in_list(v["exact"])
+    compact = v["compact"]
+    like_pat = v["like_pat"]
+    is_pure_id = v["is_pure_punct_id"]
+
+    where_clauses: List[str] = []
+    if not is_street_text:
+        # Stage 1a: Indexed primary-column exact match (avoids UPPER() index-bypass -> ~3x faster on NC/NJ/VA!)
+        if num_col and compact.isdigit() and len(compact) >= 10:
+            where_clauses.append(f"{primary_col} IN ({exact_sql}) OR {num_col} = {int(compact)}")
+        else:
+            where_clauses.append(f"{primary_col} IN ({exact_sql})")
+
+        # Stage 1b: Secondary APN columns + case-insensitive fallback (ONLY if Stage 1a returns 0 hits)
+        sec_ors: List[str] = []
+        if any(ch.isalpha() for ch in compact):
+            sec_ors.append(f"UPPER({primary_col}) IN ({exact_sql})")
+        for c in sec_cols:
+            sec_ors.append(f"UPPER({c}) IN ({exact_sql})")
+        if sec_ors:
+            where_clauses.append(" OR ".join(sec_ors))
+
+        # Stage 2: Pattern / FIPS-suffix fallback ONLY if Stage 1 exact match returns 0 hits
+        fallback_ors: List[str] = []
+        if like_pat:
+            fallback_ors.append(f"UPPER({primary_col}) LIKE '{like_pat}'")
+            if sec_cols:
+                fallback_ors.append(f"UPPER({sec_cols[0]}) LIKE '{like_pat}'")
+        if suffix_col and len(compact) >= 5:
+            if state_code == "NC":
+                fallback_ors.append(f"UPPER({suffix_col}) LIKE '%_{compact}'")
+            else:
+                fallback_ors.append(f"UPPER({suffix_col}) LIKE '%{compact}'")
+        if fallback_ors:
+            where_clauses.append(" OR ".join(fallback_ors))
+
+    # Stage 3: Street prefix fallback (skip when token is clearly a pure numeric/punctuated APN)
+    if addr_col and not is_pure_id:
+        where_clauses.append(f"UPPER({addr_col}) LIKE '{clean[:24]}%'")
 
     for wc in where_clauses:
         try:
@@ -2021,14 +2115,27 @@ def query_statewide_gis_by_apn_or_text(state_code: str, token: str) -> Optional[
                     "outFields": "*",
                     "returnGeometry": "true",
                     "outSR": "4326",
-                    "resultRecordCount": 2,
+                    "resultRecordCount": 8,
                     "f": "json",
                 },
                 timeout=cfg["timeout"],
             )
             feats = r.json().get("features") or []
-            if feats:
-                return _parse_arcgis_feature_for_state(state_code, feats[0])
+            if not feats:
+                continue
+            parsed = [_parse_arcgis_feature_for_state(state_code, f) for f in feats]
+            if len(parsed) > 1 and compact:
+                def _apn_rank(p: Dict[str, Any]) -> tuple:
+                    p_raw = str(p.get("parcel") or "").strip().upper()
+                    p_cmp = re.sub(r"[\-\s\._/]+", "", p_raw)
+                    s_cmp = re.sub(r"[\-\s\._/]+", "", str(p.get("state_parcel_id") or "").strip().upper())
+                    if p_raw == clean or p_cmp == compact:
+                        return (0, len(p_cmp))
+                    if s_cmp == compact or s_cmp.endswith(compact):
+                        return (1, len(p_cmp))
+                    return (2, abs(len(p_cmp) - len(compact)))
+                parsed.sort(key=_apn_rank)
+            return parsed[0]
         except Exception:
             continue
     return None
@@ -2402,6 +2509,9 @@ def search_nationwide_property(raw_query: str, state_override: Optional[str] = N
     if st_code:
         # Strip leading state code if user wrote "NC 1703498211" or "TX 1600 Congress Ave..."
         cleaned_token = re.sub(rf"^{st_code}\b[\s,:-]*", "", q, flags=re.I).strip() or q
+        # Also strip trailing state code for APN-like queries (e.g. "09-204-037 NC" or "09204037 NC")
+        if re.match(rf"^[A-Z0-9\-\._/:]+\s*,?\s*{st_code}$", cleaned_token, re.I) and sum(c.isdigit() for c in cleaned_token) >= 4:
+            cleaned_token = re.sub(rf"[\s,]+{st_code}$", "", cleaned_token, flags=re.I).strip() or cleaned_token
 
     rec: Optional[Dict[str, Any]] = None
     geo: Optional[Dict[str, Any]] = None
@@ -2424,8 +2534,15 @@ def search_nationwide_property(raw_query: str, state_override: Optional[str] = N
     if not rec and st_code == "CT" and re.search(r"\b\d{1,6}\s+[A-Za-z]{3,}", cleaned_token):
         rec = _query_ct_cama_street_sql(cleaned_token)
 
-    # A. If query looks like a pure APN/PIN (mostly digits/dashes, no street words) and state has live GIS -> direct attribute lookup first!
-    looks_like_apn = bool(re.match(r"^[A-Z0-9\-\.\s/:]{5,30}$", cleaned_token, re.I) and sum(c.isdigit() for c in cleaned_token) >= 5 and not re.search(r"\b(st|street|ave|rd|road|dr|drive|ln|lane|blvd|ct|way|pl|cir|hwy)\b", cleaned_token, re.I))
+    # A. If query looks like a pure APN/PIN (digits with optional - / _ . spaces, no street words) and state has live GIS -> direct attribute lookup first!
+    has_apn_sep = any(ch in cleaned_token for ch in ("-", "_", ".", "/"))
+    digit_count = sum(c.isdigit() for c in cleaned_token)
+    looks_like_apn = bool(
+        re.match(r"^[A-Z0-9\-\.\s/:_]{4,35}$", cleaned_token, re.I)
+        and digit_count >= (4 if has_apn_sep else 5)
+        and not re.match(r"^\d+\s+[A-Z]{3,}", cleaned_token, re.I)
+        and not re.search(r"\b(st|street|ave|rd|road|dr|drive|ln|lane|blvd|ct|way|pl|cir|hwy)\b", cleaned_token, re.I)
+    )
     if not rec and st_code in STATEWIDE_GIS_ENDPOINTS and looks_like_apn:
         rec = query_statewide_gis_by_apn_or_text(st_code, cleaned_token)
         if not rec and lp_extra_addr:

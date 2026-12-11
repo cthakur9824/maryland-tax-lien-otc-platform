@@ -297,10 +297,15 @@ def fetch_tylerhost_live(county_key, account_id):
 
 
 def fetch_colorado_statewide_gis(query_str, county_hint=None):
-    """Query Official State of Colorado Public Parcels ArcGIS FeatureServer."""
+    """Query Official State of Colorado Public Parcels ArcGIS FeatureServer (with dash/space/dot APN normalization)."""
     url = "https://gis.colorado.gov/public/rest/services/Address_and_Parcel/Colorado_Public_Parcels/FeatureServer/0/query"
     q = str(query_str).strip().upper().replace("'", "")
-    where_parts = [f"(UPPER(account) = '{q}' OR UPPER(parcel_id) = '{q}' OR UPPER(situsAdd) LIKE '%{q}%')"]
+    q_compact = re.sub(r"[\-\s\._/]+", "", q)
+    apn_vals = [q]
+    if q_compact and q_compact != q:
+        apn_vals.append(q_compact)
+    in_list = ", ".join(f"'{v}'" for v in apn_vals)
+    where_parts = [f"(UPPER(account) IN ({in_list}) OR UPPER(parcel_id) IN ({in_list}) OR UPPER(situsAdd) LIKE '%{q}%')"]
     if county_hint:
         ch = county_hint.strip().upper().replace("'", "")
         where_parts.append(f"UPPER(countyName) LIKE '%{ch}%'")
@@ -346,11 +351,15 @@ def fetch_colorado_statewide_gis(query_str, county_hint=None):
 
 
 def fetch_indiana_statewide_gis(parcel_str):
-    """Query Official IndianaMap Statewide Parcel Boundaries FeatureServer."""
+    """Query Official IndianaMap Statewide Parcel Boundaries FeatureServer (with dash/dot APN normalization)."""
     url = "https://gisdata.in.gov/server/rest/services/Hosted/Parcel_Boundaries_of_Indiana_Current/FeatureServer/0/query"
-    q = str(parcel_str).strip().replace("'", "")
+    q = str(parcel_str).strip().upper().replace("'", "")
+    q_compact = re.sub(r"[\-\s\._/]+", "", q)
+    ors = [f"UPPER(state_parcel_id) LIKE '%{q}%'", f"UPPER(parcel_id) LIKE '%{q}%'"]
+    if q_compact and q_compact != q:
+        ors.extend([f"UPPER(state_parcel_id) LIKE '%{q_compact}%'", f"UPPER(parcel_id) LIKE '%{q_compact}%'"])
     params = {
-        "where": f"state_parcel_id LIKE '%{q}%' OR parcel_id LIKE '%{q}%'",
+        "where": " OR ".join(ors),
         "outFields": "state_parcel_id,parcel_id,prop_add,prop_city,prop_state,prop_zip,dlgf_prop_class_code,county_id,tax_county,tax_township,SHAPE__Area",
         "resultRecordCount": 5,
         "returnGeometry": "false",
@@ -794,14 +803,14 @@ def search_parcel_intelligent(raw_query, county_override=None):
                 state_hint = idx["counties_meta"][county_hint]["state"]
 
     # Direct Arkansas 75-county live routing (Statewide GIS + FEMA + NWI + Auto Trap Detector)
-    if state_hint == "AR" or (not county_hint and is_arkansas_apn_pattern(cleaned_q)):
+    if state_hint == "AR" or (not state_hint and not county_hint and is_arkansas_apn_pattern(cleaned_q)):
         live_ar = search_arkansas_parcel(cleaned_q, county_override=county_hint)
         if live_ar:
             return live_ar
         return []
 
     # Direct Illinois live routing (31 Priority Counties + Live GIS / Cook Socrata APIs)
-    if state_hint == "IL" or (not county_hint and is_illinois_pin_pattern(cleaned_q)):
+    if state_hint == "IL" or (not state_hint and not county_hint and is_illinois_pin_pattern(cleaned_q)):
         # Check if any local IL tax sale export spreadsheet has a match first
         q_norm_il = _norm_parcel(cleaned_q)
         local_il = []
@@ -876,15 +885,17 @@ def search_parcel_intelligent(raw_query, county_override=None):
         return matches
 
     # 3. Not in any spreadsheet -> Perform Live County Portal & Statewide GIS Lookup!
-    if re.match(r'^[RNMP]\d{4,12}$', q_up):
+    co_looks_like_apn = bool(state_hint == "CO" and re.match(r"^[A-Z0-9\-\._/]{5,25}$", q_up) and sum(c.isdigit() for c in q_up) >= 5)
+    if re.match(r'^[RNMP]\d{4,12}$', q_up) or co_looks_like_apn:
         # Try county_hint first, or probe Conejos & Gilpin TylerHost + Colorado Statewide GIS
-        probe_counties = [county_hint] if county_hint else ["conejos", "gilpin"]
-        for ck in probe_counties:
-            if ck in COLORADO_TYLER_SUBDOMAINS:
-                live = fetch_tylerhost_live(ck, q_up)
-                if live and (live.get("owner") or live.get("actual_val") or live.get("state_parcel_id")):
-                    live["is_non_sale_live"] = True
-                    matches.append(grade_and_finalize_record(live))
+        if re.match(r'^[RNMP]\d{4,12}$', q_up):
+            probe_counties = [county_hint] if county_hint else ["conejos", "gilpin"]
+            for ck in probe_counties:
+                if ck in COLORADO_TYLER_SUBDOMAINS:
+                    live = fetch_tylerhost_live(ck, q_up)
+                    if live and (live.get("owner") or live.get("actual_val") or live.get("state_parcel_id")):
+                        live["is_non_sale_live"] = True
+                        matches.append(grade_and_finalize_record(live))
         if not matches:
             gis_hits = fetch_colorado_statewide_gis(q_up, county_hint=county_hint)
             for gh in gis_hits:
